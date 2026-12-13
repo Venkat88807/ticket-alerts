@@ -127,7 +127,13 @@ const fmtDate = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { we
 
 // ---------- main ----------
 async function main() {
-  if (process.env.SEND_TEST) { await say(`🎬 Ticket alerts is live. Watching ${watchlist.length} movie(s) in ${config.cityName}.\n\n${listText()}`); return; }
+  if (process.env.SEND_TEST) {
+    let reach;
+    try { reach = `District reachable ✓ (${(await catalogue()).size} movies listed)`; } catch (e) { reach = `⚠️ District not reachable from the cloud: ${e.message}`; }
+    console.log(reach);
+    await say(`🎬 Ticket alerts is live. ${reach}.\n\n${listText()}\n\nSend /watch <movie> to add one.`);
+    return;
+  }
 
   try { await readCommands(); } catch (e) { console.error('Telegram commands:', e.message); }
 
