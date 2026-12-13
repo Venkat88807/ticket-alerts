@@ -1,5 +1,6 @@
 {
   "city": "vizag",
   "cityName": "Visakhapatnam",
-  "cinemaSuffix": "Vizag"
+  "cinema": "AAA Cinemas",
+  "dates": ["2026-12-18", "2026-12-19", "2026-12-20"]
 }

@@ -7,11 +7,12 @@ Why a phone: District answers 403 to cloud servers (GitHub Actions was refused),
 BookMyShow is not covered: its movie pages sit behind a Cloudflare bot check, and this bot does not try to get past it.
 
 ## Use it (from Telegram)
-- `/watch Movie Name` (part of the name works, or paste a District movie link)
-- `/unwatch Movie Name`
-- `/list`
+- Send a movie name (part of it is fine: "doomsday" finds Avengers: Doomsday), or a District movie link
+- `/unwatch Movie Name`, `/list`
+- `/cinema AAA` (or `/cinema all`), `/dates 18 19 20` (or `/dates all`)
 
-Replies come on the next check, so up to ~10 minutes. Each movie alerts once, when its first shows appear in the city.
+It answers within seconds and checks District every 10 minutes. The first check sends the shows it sees now;
+after that it messages on any change: a show added or gone at the chosen cinema on the chosen dates.
 
 ## Phone setup (once)
 1. Install **Termux** from F-Droid (f-droid.org) or its GitHub releases. Optional: **Termux:Boot**, so it restarts after a reboot.

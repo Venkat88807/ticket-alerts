@@ -81,7 +81,7 @@ async function readCommands(wait = 0) {
       watchlist.push(/^https?:/.test(arg) ? { title: pretty(k), url: arg } : { title: arg });
       delete state.movies[k];
       changed = true;
-      await say(`Watching "${watchlist.at(-1).title}" in ${config.cityName}. Checking District now; I'll message you the moment booking opens. Send /list to see where it stands.`);
+      await say(`Looking for "${watchlist.at(-1).title}" on District now…`);
     } else if (c === '/unwatch' && arg) {
       const k = keyOf(arg), before = watchlist.length;
       watchlist = watchlist.filter(w => keyOf(w.title ?? w) !== k && !keyOf(w.title ?? w).startsWith(k));
@@ -89,20 +89,56 @@ async function readCommands(wait = 0) {
       await say(before === watchlist.length ? `"${arg}" isn't on the list. Send /list to see it.` : `Stopped watching "${arg}".`);
     } else if (c === '/list') {
       await say(listText());
+    } else if (c === '/cinema') {
+      const all = !arg || /^(all|any)$/i.test(arg);
+      saveConfig({ cinema: all ? '' : arg });
+      resetShows(); changed = true;
+      await say(all ? `Watching every cinema in ${config.cityName}.` : `Watching only cinemas whose name has "${arg}".`);
+    } else if (c === '/dates') {
+      const dates = /^(all|any)?$/i.test(arg) ? [] : parseDates(arg);
+      saveConfig({ dates });
+      resetShows(); changed = true;
+      await say(dates.length ? `Watching ${dates.map(fmtDate).join(', ')}.` : 'Watching the first booking date District shows.');
     } else if (c === '/start' || c === '/help') {
-      await say(`Ticket alerts for ${config.cityName} (District).\nSend a movie name to watch it (or /watch <name or District link>)\n/unwatch <movie>\n/list`);
+      await say(`Ticket alerts: ${scopeText()}.\nSend a movie name to watch it (part of the name is fine)\n/unwatch <movie>\n/list\n/cinema AAA  (or /cinema all)\n/dates 18 19 20  (or /dates all)`);
     }
   }
   return changed;
 }
 
+function scopeText() {
+  const where = config.cinema ? `${config.cinema} (${config.cityName})` : config.cityName;
+  return `${where}${config.dates?.length ? ', ' + config.dates.map(fmtDate).join(' · ') : ''}`;
+}
+
 function listText() {
-  if (!watchlist.length) return 'Nothing on the list. Send /watch <movie>.';
-  return 'Watching in ' + config.cityName + ':\n' + watchlist.map(w => {
+  if (!watchlist.length) return 'Nothing on the list. Send a movie name.';
+  return `Watching ${scopeText()}:\n` + watchlist.map(w => {
     const t = w.title ?? w, s = state.movies[keyOf(t)];
-    const mark = s?.open ? '✅ booking open' : s?.mv ? '⏳ not open yet' : '🔎 not on District yet';
-    return `• ${t} — ${mark}`;
+    const n = s?.shows ? Object.values(s.shows).flat().length : 0;
+    const mark = !s?.mv ? '🔎 not on District yet' : n ? `✅ ${n} show(s)` : '⏳ no shows there yet';
+    return `• ${s?.name ?? t} — ${mark}`;
   }).join('\n');
+}
+
+function saveConfig(patch) {
+  Object.assign(config, patch);
+  const own = readIn(DATA, 'config.json', {});
+  write('config.json', { ...own, ...patch });
+}
+function resetShows() { for (const s of Object.values(state.movies)) delete s.shows; }
+
+// "18 19 20" or "18-20" or "2026-12-18": day numbers mean this month, or next month once the day has passed
+function parseDates(text) {
+  const now = new Date(Date.now() + 5.5 * 3600e3), out = new Set();
+  const iso = d => d.toISOString().slice(0, 10);
+  const dayToDate = n => { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), n)); if (n < now.getUTCDate()) d.setUTCMonth(d.getUTCMonth() + 1); return iso(d); };
+  for (const tok of text.split(/[\s,]+/).filter(Boolean)) {
+    if (/^\d{4}-\d\d-\d\d$/.test(tok)) out.add(tok);
+    else if (/^\d{1,2}-\d{1,2}$/.test(tok)) { const [a, b] = tok.split('-').map(Number); for (let n = a; n <= b; n++) out.add(dayToDate(n)); }
+    else if (/^\d{1,2}$/.test(tok)) out.add(dayToDate(Number(tok)));
+  }
+  return [...out].sort();
 }
 
 // ---------- District ----------
@@ -135,15 +171,21 @@ function findMovie(entry, cat) {
   return { slug: hits[0], mv: cat.get(hits[0]) };
 }
 
-function sessions(html) {
-  const dates = new Set();
-  let shows = 0;
-  for (const [, d] of html.matchAll(/"showTime":"(\d{4}-\d{2}-\d{2})T/g)) { shows++; dates.add(d); }
-  // cinema entries are named "<cinema>, <area>, Vizag"
-  const tail = (config.cinemaSuffix ?? config.cityName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const cinemas = new Set([...html.matchAll(new RegExp(`"name":"([^"]+), ${tail}"`, 'g'))].map(m => m[1]));
-  return { shows, dates: [...dates].sort(), cinemas: [...cinemas] };
+// Every show on a District movie page is a schema.org ScreeningEvent: cinema, start time, format, availability
+function screenings(html) {
+  const out = [];
+  for (const [, j] of html.matchAll(/<script type="application\/ld\+json"[^>]*>(\{"@context":"https:\/\/schema.org","@type":"ScreeningEvent".*?)<\/script>/g)) {
+    try {
+      const e = JSON.parse(j);
+      out.push({ start: e.startDate.slice(0, 16), cinema: e.location?.name ?? '', format: e.videoFormat ?? '', movie: e.workPresented?.name ?? '' });
+    } catch {}
+  }
+  return out;
 }
+
+const fmtTime = t => { let [h, m] = t.slice(11, 16).split(':').map(Number); const ap = h < 12 ? 'AM' : 'PM'; h = h % 12 || 12; return `${h}:${String(m).padStart(2, '0')} ${ap}`; };
+const showKey = x => `${x.start}|${x.format}|${x.cinema}`;
+const showText = k => { const [start, format, cinema] = k.split('|'); return `${fmtTime(start)} ${format}${config.cinema ? '' : ' · ' + cinema.replace(/, [^,]*$/, '')}`; };
 
 const fmtDate = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -184,7 +226,9 @@ async function loop() {
   const EVERY = 10 * 60 * 1000;
   let last = 0;
   console.log(new Date().toISOString(), 'bot running');
+  const started = Date.now();
   for (;;) {
+    if (Date.now() - started > 6 * 3600e3) { save(); process.exit(0); } // run.sh pulls code fixes and starts again
     if (Date.now() - last >= EVERY) {
       try { await checkDistrict(); } catch (e) { console.error('check:', e.message); }
       last = Date.now();
@@ -216,20 +260,52 @@ async function checkDistrict() {
     const title = entry.title ?? entry, k = keyOf(title);
     const s = (state.movies[k] ??= {});
     const found = findMovie(entry, cat);
-    if (!found) { console.log(`${title}: not on District yet`); continue; }
+    if (!found) {
+      console.log(`${title}: not on District yet`);
+      if (!s.notFoundSaid) { s.notFoundSaid = true; await say(`🔎 "${title}" isn't on District yet. I'll keep looking and tell you when it appears.`); }
+      continue;
+    }
     Object.assign(s, found);
     const path = `/movies/${found.slug}-movie-tickets-in-${config.city}-${found.mv}`;
-    let info;
-    try { info = sessions(await get(path)); } catch (e) { console.error(`${title}: ${e.message}`); continue; }
-    console.log(`${title}: ${found.slug} ${found.mv} -> ${info.shows} shows on ${info.dates.join(', ') || 'no dates'}`);
-    if (info.shows > 0 && !s.open) {
-      s.open = new Date().toISOString();
-      s.dates = info.dates;
-      const cin = info.cinemas.length ? `\nCinemas:\n${info.cinemas.slice(0, 6).map(c => '• ' + c).join('\n')}${info.cinemas.length > 6 ? `\n…and ${info.cinemas.length - 6} more` : ''}` : '';
-      await say(`🎟️ BOOKING OPEN: ${title} in ${config.cityName}\nDates: ${info.dates.map(fmtDate).join(', ')}${cin}\n\n${BASE}${path}`);
-    } else if (info.shows === 0 && s.open) {
-      s.open = null; // shows went away (e.g. pulled); alert again if they come back
+    const dates = config.dates?.length ? config.dates : [null];
+    const now = {}; let failed = false;
+    for (const d of dates) {
+      let list;
+      try { list = screenings(await get(d ? `${path}?fromdate=${d}` : path)); } catch (e) { console.error(`${title} ${d}: ${e.message}`); failed = true; break; }
+      if (!s.name && list[0]?.movie) s.name = list[0].movie;
+      for (const x of list) {
+        if (d && !x.start.startsWith(d)) continue; // District falls back to another date when this one has none
+        if (config.cinema && !x.cinema.toLowerCase().includes(config.cinema.toLowerCase())) continue;
+        (now[x.start.slice(0, 10)] ??= new Set()).add(showKey(x));
+      }
     }
+    if (failed) continue;
+    s.name ??= pretty(found.slug);
+
+    const before = s.shows ?? null, after = Object.fromEntries(Object.entries(now).map(([d, v]) => [d, [...v].sort()]));
+    const allDates = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after)])].sort();
+    const added = [], removed = [];
+    for (const d of allDates) {
+      const b = new Set(before?.[d] ?? []), a = new Set(after[d] ?? []);
+      const plus = [...a].filter(x => !b.has(x)), minus = [...b].filter(x => !a.has(x));
+      if (plus.length) added.push(`${fmtDate(d)}: ${plus.map(showText).join(', ')}`);
+      if (minus.length) removed.push(`${fmtDate(d)}: ${minus.map(showText).join(', ')}`);
+    }
+    const count = Object.values(after).flat().length;
+    console.log(`${title}: ${found.mv} -> ${count} shows in scope`);
+    const link = `${BASE}${path}${config.dates?.length ? '?fromdate=' + config.dates[0] : ''}`;
+    const nowText = Object.keys(after).sort().map(d => `${fmtDate(d)}: ${after[d].map(showText).join(', ')}`).join('\n');
+    if (before === null) {
+      await say(count
+        ? `🎟️ Found ${s.name}\n${scopeText()}\n\nShows now:\n${nowText}\n\nI'll message you on any change.\n${link}`
+        : `⏳ Found ${s.name}, but no shows at ${scopeText()} yet. I'll message you the moment any appear.`);
+    } else if (added.length || removed.length) {
+      await say(`🔔 CHANGE: ${s.name} at ${config.cinema || config.cityName}\n` +
+        (added.length ? `🆕 Added:\n${added.join('\n')}\n` : '') +
+        (removed.length ? `❌ Gone:\n${removed.join('\n')}\n` : '') +
+        `\nAll shows now:\n${nowText || 'none'}\n${link}`);
+    }
+    s.shows = after;
   }
 }
 
