@@ -94,13 +94,18 @@ async function readCommands(wait = 0) {
       saveConfig({ cinema: all ? '' : arg });
       resetShows(); changed = true;
       await say(all ? `Watching every cinema in ${config.cityName}.` : `Watching only cinemas whose name has "${arg}".`);
+    } else if (c === '/language') {
+      const all = !arg || /^(all|any)$/i.test(arg);
+      saveConfig({ language: all ? '' : arg[0].toUpperCase() + arg.slice(1).toLowerCase() });
+      resetShows(); changed = true;
+      await say(all ? 'Watching every language.' : `Watching only ${config.language} shows.`);
     } else if (c === '/dates') {
       const dates = /^(all|any)?$/i.test(arg) ? [] : parseDates(arg);
       saveConfig({ dates });
       resetShows(); changed = true;
       await say(dates.length ? `Watching ${dates.map(fmtDate).join(', ')}.` : 'Watching the first booking date District shows.');
     } else if (c === '/start' || c === '/help') {
-      await say(`Ticket alerts: ${scopeText()}.\nSend a movie name to watch it (part of the name is fine)\n/unwatch <movie>\n/list\n/cinema AAA  (or /cinema all)\n/dates 18 19 20  (or /dates all)`);
+      await say(`Ticket alerts: ${scopeText()}.\nSend a movie name to watch it (part of the name is fine)\n/unwatch <movie>\n/list\n/cinema AAA  (or /cinema all)\n/dates 18 19 20  (or /dates all)\n/language English  (or /language all)`);
     }
   }
   return changed;
@@ -108,7 +113,7 @@ async function readCommands(wait = 0) {
 
 function scopeText() {
   const where = config.cinema ? `${config.cinema} (${config.cityName})` : config.cityName;
-  return `${where}${config.dates?.length ? ', ' + config.dates.map(fmtDate).join(' · ') : ''}`;
+  return `${config.language ? config.language + ', ' : ''}${where}${config.dates?.length ? ', ' + config.dates.map(fmtDate).join(' · ') : ''}`;
 }
 
 function listText() {
@@ -126,7 +131,7 @@ function saveConfig(patch) {
   const own = readIn(DATA, 'config.json', {});
   write('config.json', { ...own, ...patch });
 }
-function resetShows() { for (const s of Object.values(state.movies)) delete s.shows; }
+function resetShows() { for (const s of Object.values(state.movies)) { delete s.shows; delete s.avail; } }
 
 // "18 19 20" or "18-20" or "2026-12-18": day numbers mean this month, or next month once the day has passed
 function parseDates(text) {
@@ -171,6 +176,14 @@ function findMovie(entry, cat) {
   return { slug: hits[0], mv: cat.get(hits[0]) };
 }
 
+// A movie's languages, each with its own show list: [{ lang, id }]
+function languageGroups(html) {
+  const t = html.replace(/\\"/g, '"');
+  const m = t.match(/"languageFormatGroups":(\[[^\]]*\])/);
+  if (!m) return [];
+  try { return JSON.parse(m[1]).map(g => ({ lang: g.lang ?? g.language, id: String(g.fmtGrpId ?? g.format).toLowerCase() })); } catch { return []; }
+}
+
 // Every show on a District movie page is a schema.org ScreeningEvent: cinema, start time, format, availability
 function screenings(html) {
   const out = [];
@@ -178,7 +191,8 @@ function screenings(html) {
     try {
       const e = JSON.parse(j);
       out.push({ start: e.startDate.slice(0, 16), cinema: e.location?.name ?? '', format: e.videoFormat ?? '', movie: e.workPresented?.name ?? '',
-        avail: String(e.offers?.availability ?? '').split('/').pop() });
+        avail: String(e.offers?.availability ?? '').split('/').pop(),
+        fmt: (String(e.offers?.url ?? '').match(/seat-layout\/([^?]+)/)?.[1] ?? '').toLowerCase() });
     } catch {}
   }
   return out;
@@ -188,8 +202,8 @@ const fmtTime = t => { let [h, m] = t.slice(11, 16).split(':').map(Number); cons
 // District's seat status per show: SoldOut < LimitedAvailability ("filling fast") < InStock
 const LEVEL = { SoldOut: 0, LimitedAvailability: 1, InStock: 2 };
 const LEVEL_TEXT = ['sold out', 'filling fast', 'seats available'];
-const showKey = x => `${x.start}|${x.format}|${x.cinema}`;
-const showText = k => { const [start, format, cinema] = k.split('|'); return `${fmtTime(start)} ${format}${config.cinema ? '' : ' · ' + cinema.replace(/, [^,]*$/, '')}`; };
+const showKey = x => `${x.start}|${x.format}|${x.cinema}|${x.lang ?? ''}`;
+const showText = k => { const [start, format, cinema, lang] = k.split('|'); return `${fmtTime(start)} ${format}${lang ? ' ' + lang : ''}${config.cinema ? '' : ' · ' + cinema.replace(/, [^,]*$/, '')}`; };
 
 const fmtDate = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -251,6 +265,9 @@ async function loop() {
 
 async function checkDistrict() {
   if (!watchlist.length) return;
+  // a new cinema / dates / language (or a new show format) starts from a fresh list instead of a flood of "changes"
+  const scope = JSON.stringify(['v2', config.cinema, config.dates, config.language]);
+  if (state.scope !== scope) { resetShows(); state.scope = scope; }
   let cat;
   try {
     cat = await catalogue();
@@ -273,16 +290,26 @@ async function checkDistrict() {
     const path = `/movies/${found.slug}-movie-tickets-in-${config.city}-${found.mv}`;
     const dates = config.dates?.length ? config.dates : [null];
     const now = {}, availNow = {}; let failed = false;
-    for (const d of dates) {
+    let groups;
+    try { groups = languageGroups(await get(path)); } catch (e) { console.error(`${title}: ${e.message}`); continue; }
+    const wantLang = (config.language || '').toLowerCase();
+    let picked = wantLang ? groups.filter(g => g.lang?.toLowerCase() === wantLang) : groups;
+    if (!groups.length) picked = [{ lang: '', id: '' }]; // page without language groups: take what it shows
+    s.langs = groups.map(g => g.lang);
+    for (const g of picked) for (const d of dates) {
+      const q = [d && `fromdate=${d}`, g.id && `frmtid=${g.id}`].filter(Boolean).join('&');
       let list;
-      try { list = screenings(await get(d ? `${path}?fromdate=${d}` : path)); } catch (e) { console.error(`${title} ${d}: ${e.message}`); failed = true; break; }
+      try { list = screenings(await get(q ? `${path}?${q}` : path)); } catch (e) { console.error(`${title} ${g.lang} ${d}: ${e.message}`); failed = true; break; }
       if (!s.name && list[0]?.movie) s.name = list[0].movie;
       for (const x of list) {
+        if (g.id && x.fmt && x.fmt !== g.id) continue; // another language
         if (d && !x.start.startsWith(d)) continue; // District falls back to another date when this one has none
         if (config.cinema && !x.cinema.toLowerCase().includes(config.cinema.toLowerCase())) continue;
+        x.lang = picked.length > 1 ? g.lang : '';
         (now[x.start.slice(0, 10)] ??= new Set()).add(showKey(x));
         if (x.avail in LEVEL) availNow[showKey(x)] = LEVEL[x.avail];
       }
+      if (failed) break;
     }
     if (failed) continue;
     s.name ??= pretty(found.slug);
@@ -304,7 +331,9 @@ async function checkDistrict() {
     }
     const count = Object.values(after).flat().length;
     console.log(`${title}: ${found.mv} -> ${count} shows in scope`);
-    const link = `${BASE}${path}${config.dates?.length ? '?fromdate=' + config.dates[0] : ''}`;
+    const q0 = [config.dates?.length && `fromdate=${config.dates[0]}`, picked.length === 1 && picked[0].id && `frmtid=${picked[0].id}`].filter(Boolean).join('&');
+    const link = `${BASE}${path}${q0 ? '?' + q0 : ''}`;
+    if (wantLang && groups.length && !picked.length) console.log(`${title}: no ${config.language} shows listed (has ${s.langs.join(', ')})`);
     const tag = k => availNow[k] === 0 ? ' (sold out)' : availNow[k] === 1 ? ' (filling fast)' : '';
     const nowText = Object.keys(after).sort().map(d => `${fmtDate(d)}: ${after[d].map(k => showText(k) + tag(k)).join(', ')}`).join('\n');
     if (before === null) {
