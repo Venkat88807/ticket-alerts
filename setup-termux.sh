@@ -1,9 +1,20 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # One-time setup on an Android phone, inside Termux (safe to run again: it updates and restarts):
 #   curl -sL https://raw.githubusercontent.com/Venkat88807/ticket-alerts/main/setup-termux.sh | bash
-echo "== Installing Node and Git (takes a minute)"
-pkg update -y >/dev/null 2>&1
-pkg install -y nodejs-lts git >/dev/null 2>&1 || pkg install -y nodejs git >/dev/null 2>&1
+echo "== Updating Termux and installing Node and Git (a few minutes the first time)"
+export DEBIAN_FRONTEND=noninteractive
+APT_OPTS='-o Dpkg::Options::=--force-confnew -o Dpkg::Options::=--force-confdef'
+# a full upgrade first: a half-updated Termux gives "CANNOT LINK EXECUTABLE node"
+yes | pkg upgrade -y $APT_OPTS >/dev/null 2>&1
+pkg install -y $APT_OPTS nodejs-lts git >/dev/null 2>&1 || pkg install -y $APT_OPTS nodejs git >/dev/null 2>&1
+if ! node -v >/dev/null 2>&1; then
+  echo "== Repairing Node"
+  pkg install -y --reinstall $APT_OPTS libc++ nodejs-lts >/dev/null 2>&1 || pkg install -y --reinstall $APT_OPTS libc++ nodejs >/dev/null 2>&1
+fi
+if ! node -v >/dev/null 2>&1; then
+  echo "NODE STILL BROKEN: send Claude what this prints:"; node -v; exit 1
+fi
+echo "Node $(node -v) ok"
 
 APP="$HOME/ticket-alerts"
 DATA="$HOME/ticket-data"
