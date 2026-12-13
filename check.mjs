@@ -177,13 +177,17 @@ function screenings(html) {
   for (const [, j] of html.matchAll(/<script type="application\/ld\+json"[^>]*>(\{"@context":"https:\/\/schema.org","@type":"ScreeningEvent".*?)<\/script>/g)) {
     try {
       const e = JSON.parse(j);
-      out.push({ start: e.startDate.slice(0, 16), cinema: e.location?.name ?? '', format: e.videoFormat ?? '', movie: e.workPresented?.name ?? '' });
+      out.push({ start: e.startDate.slice(0, 16), cinema: e.location?.name ?? '', format: e.videoFormat ?? '', movie: e.workPresented?.name ?? '',
+        avail: String(e.offers?.availability ?? '').split('/').pop() });
     } catch {}
   }
   return out;
 }
 
 const fmtTime = t => { let [h, m] = t.slice(11, 16).split(':').map(Number); const ap = h < 12 ? 'AM' : 'PM'; h = h % 12 || 12; return `${h}:${String(m).padStart(2, '0')} ${ap}`; };
+// District's seat status per show: SoldOut < LimitedAvailability ("filling fast") < InStock
+const LEVEL = { SoldOut: 0, LimitedAvailability: 1, InStock: 2 };
+const LEVEL_TEXT = ['sold out', 'filling fast', 'seats available'];
 const showKey = x => `${x.start}|${x.format}|${x.cinema}`;
 const showText = k => { const [start, format, cinema] = k.split('|'); return `${fmtTime(start)} ${format}${config.cinema ? '' : ' · ' + cinema.replace(/, [^,]*$/, '')}`; };
 
@@ -268,7 +272,7 @@ async function checkDistrict() {
     Object.assign(s, found);
     const path = `/movies/${found.slug}-movie-tickets-in-${config.city}-${found.mv}`;
     const dates = config.dates?.length ? config.dates : [null];
-    const now = {}; let failed = false;
+    const now = {}, availNow = {}; let failed = false;
     for (const d of dates) {
       let list;
       try { list = screenings(await get(d ? `${path}?fromdate=${d}` : path)); } catch (e) { console.error(`${title} ${d}: ${e.message}`); failed = true; break; }
@@ -277,6 +281,7 @@ async function checkDistrict() {
         if (d && !x.start.startsWith(d)) continue; // District falls back to another date when this one has none
         if (config.cinema && !x.cinema.toLowerCase().includes(config.cinema.toLowerCase())) continue;
         (now[x.start.slice(0, 10)] ??= new Set()).add(showKey(x));
+        if (x.avail in LEVEL) availNow[showKey(x)] = LEVEL[x.avail];
       }
     }
     if (failed) continue;
@@ -291,10 +296,17 @@ async function checkDistrict() {
       if (plus.length) added.push(`${fmtDate(d)}: ${plus.map(showText).join(', ')}`);
       if (minus.length) removed.push(`${fmtDate(d)}: ${minus.map(showText).join(', ')}`);
     }
+    // seats opening up in a show that was already there (sold out -> filling fast / available, filling fast -> available)
+    const opened = [];
+    for (const [key, lvl] of Object.entries(availNow)) {
+      const was = s.avail?.[key];
+      if (was !== undefined && lvl > was) opened.push(`${fmtDate(key.slice(0, 10))} ${showText(key)}: ${LEVEL_TEXT[was]} → ${LEVEL_TEXT[lvl]}`);
+    }
     const count = Object.values(after).flat().length;
     console.log(`${title}: ${found.mv} -> ${count} shows in scope`);
     const link = `${BASE}${path}${config.dates?.length ? '?fromdate=' + config.dates[0] : ''}`;
-    const nowText = Object.keys(after).sort().map(d => `${fmtDate(d)}: ${after[d].map(showText).join(', ')}`).join('\n');
+    const tag = k => availNow[k] === 0 ? ' (sold out)' : availNow[k] === 1 ? ' (filling fast)' : '';
+    const nowText = Object.keys(after).sort().map(d => `${fmtDate(d)}: ${after[d].map(k => showText(k) + tag(k)).join(', ')}`).join('\n');
     if (before === null) {
       await say(count
         ? `🎟️ Found ${s.name}\n${scopeText()}\n\nShows now:\n${nowText}\n\nI'll message you on any change.\n${link}`
@@ -305,7 +317,9 @@ async function checkDistrict() {
         (removed.length ? `❌ Gone:\n${removed.join('\n')}\n` : '') +
         `\nAll shows now:\n${nowText || 'none'}\n${link}`);
     }
+    if (before !== null && opened.length) await say(`🪑 SEATS OPENED: ${s.name} at ${config.cinema || config.cityName}\n${opened.join('\n')}\n\n${link}`);
     s.shows = after;
+    s.avail = availNow;
   }
 }
 
