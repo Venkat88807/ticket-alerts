@@ -1,20 +1,35 @@
 // Ticket alerts: tells you on Telegram when booking opens on District for a movie you watch.
-// Runs on GitHub Actions every ~10 min. No dependencies (Node 20+).
+// Runs on an Android phone in Termux every ~10 min (run.sh). No dependencies (Node 20+).
+// District refuses cloud servers (403 from GitHub Actions), so it runs on a home/mobile connection.
 //
-// Env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (GitHub Secrets)
+// Env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (or in $DATA_DIR/secrets.env)
+//      DATA_DIR    where watchlist.json and state.json live (default: this folder)
 //      DRY_RUN=1   print messages instead of sending them, read no Telegram commands
 //      SEND_TEST=1 send one "bot is live" message and stop
 //
 // Telegram commands (only from TELEGRAM_CHAT_ID):
 //   /watch <movie name or District link>   /unwatch <movie>   /list   /help
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DIR = new URL('.', import.meta.url);
-const read = (f, d) => { try { return JSON.parse(readFileSync(new URL(f, DIR), 'utf8')); } catch { return d; } };
-const write = (f, v) => writeFileSync(new URL(f, DIR), JSON.stringify(v, null, 2) + '\n');
+const CODE = fileURLToPath(new URL('.', import.meta.url));
+const DATA = process.env.DATA_DIR || CODE;
+mkdirSync(DATA, { recursive: true });
+const readIn = (dir, f, d) => { try { return JSON.parse(readFileSync(join(dir, f), 'utf8')); } catch { return d; } };
+const write = (f, v) => writeFileSync(join(DATA, f), JSON.stringify(v, null, 2) + '\n');
 
-const config = read('config.json', { city: 'vizag', cityName: 'Visakhapatnam' });
+// secrets.env: KEY=value lines, read only when the env var is not already set
+try {
+  for (const line of readFileSync(join(DATA, 'secrets.env'), 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch {}
+
+const config = { city: 'vizag', cityName: 'Visakhapatnam', ...readIn(CODE, 'config.json', {}), ...readIn(DATA, 'config.json', {}) };
+const read = (f, d) => readIn(DATA, f, d);
 let watchlist = read('watchlist.json', []);
 const state = read('state.json', {});
 state.movies ??= {};
