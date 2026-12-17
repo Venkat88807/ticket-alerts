@@ -251,6 +251,91 @@ function showsText(s) {
 
 const fmtDate = d => { const x = new Date(d + 'T00:00:00Z'); return `${DAYS[x.getUTCDay()]} ${x.getUTCDate()} ${MONTHS[x.getUTCMonth()]}`; };
 
+// ---------- one show, every seat count ----------
+// Watches ONE show and messages on every change in the seats left, per class (a seat booked or freed).
+// The show is found by movie page + language + screen label + time window, not by a fixed session id.
+const SEAT_WATCH = {
+  key: 'avengers-luxon-2026-12-18-10am',
+  title: 'Avengers: Doomsday (English)',
+  page: '/movies/avengers-doomsday-movie-tickets-in-vizag-MV176735',
+  frmtid: 'mm5dpqtqjz',             // English
+  date: '2026-12-18',
+  label: 'Q LUXON LED',
+  cinema: 'AAA Cinemas',
+  when: '10 AM show',
+  from: '09:30', to: '10:59',       // the 10 AM show
+};
+// One-time clean-up: every earlier alert (watchlist + their saved shows) is removed when this lands on the phone.
+const RESET_MARK = 'only-luxon-10am-2026-12-18';
+
+// every show session on a District movie page, with its seat counts per class
+function sessions(html) {
+  const t = html.replace(/\\"/g, '"'), out = new Map();
+  for (const [j] of t.matchAll(/\{"sid":"[^"]+","pid".*?"encSessionId":"[^"]+"\}/g)) {
+    try { const s = JSON.parse(j); out.set(s.sid, s); } catch {}
+  }
+  return [...out.values()];
+}
+
+const seatLines = (areas, before) => areas.map(a => {
+  const was = before?.[a.label]?.left, d = was === undefined ? 0 : a.left - was;
+  const delta = d < 0 ? `  <b>${was} → ${a.left}</b> (${-d} booked)` : d > 0 ? `  <b>${was} → ${a.left}</b> (${d} freed)` : '';
+  return `${a.left === 0 ? '🔴' : a.left <= 5 ? '🟡' : '🟢'} ${esc(a.name)} ₹${a.price}: <b>${a.left}</b>/${a.total} left${delta}`;
+}).join('\n');
+
+async function checkSeats() {
+  const W = SEAT_WATCH, st = (state.seat ??= {});
+  if (st.key !== W.key) { state.seat = { key: W.key, reset: st.reset }; return checkSeats(); }
+  if (st.done) return;
+  const nowIst = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 16);
+  const link = `${BASE}${W.page}?fromdate=${W.date}&frmtid=${W.frmtid}`;
+  const head = `🎬 <b>${esc(W.title)}</b>\n${esc(W.cinema)} · ${esc(W.label)} · ${fmtDate(W.date)} · ${esc(W.when)}`;
+  if (nowIst > `${W.date}T${W.to}`) {
+    st.done = true;
+    await say(`${head}\n\n🏁 Showtime has passed. Seat alerts for this show have stopped.`);
+    return;
+  }
+  let list;
+  try { list = sessions(await get(`${W.page}?fromdate=${W.date}&frmtid=${W.frmtid}`)); }
+  catch (e) {
+    console.error('seats:', e.message);
+    const hour = nowIst.slice(0, 13);
+    if (st.errHour !== hour) { st.errHour = hour; await say(`⚠️ Couldn't read District for the ${esc(W.label)} show (${esc(e.message)}). Still trying every minute.`); }
+    return;
+  }
+  const hit = list.find(s => s.showDate === W.date && (s.premiumLabel || '').toUpperCase() === W.label
+    && s.showTimeLocal.slice(11, 16) >= W.from && s.showTimeLocal.slice(11, 16) <= W.to);
+  if (!hit) {
+    console.log(`seats: no ${W.label} show ${W.from}-${W.to} on ${W.date} (${list.length} sessions on the page)`);
+    if (list.length && st.seen !== false) { st.seen = false; await say(`${head}\n\n${st.areas ? '❌ The show is no longer listed on District.' : "🔎 The show isn't listed on District yet. I'll tell you when it appears."}`); }
+    return;
+  }
+  const areas = (hit.areas || []).map(a => ({ name: a.label[0] + a.label.slice(1).toLowerCase(), label: a.label, left: a.sAvail, total: a.sTotal, price: a.price }));
+  const now = Object.fromEntries(areas.map(a => [a.label, { left: a.left }]));
+  const left = areas.reduce((n, a) => n + a.left, 0);
+  const seatLink = `<a href="${BASE}/movies/seat-layout/${hit.fid.toLowerCase()}?encsessionid=${hit.encSessionId}&amp;fromdate=${W.date}&amp;freeseating=false&amp;fromsessions=true&amp;type=MOVIES">Open seats on District</a>`;
+  const show = `${head}\n<b>${fmtTime(hit.showTimeLocal)}</b> · ${esc(hit.audi || '')} · ${esc(hit.scrnFmt || '')}`;
+  const before = st.areas, wasLeft = st.left;
+  console.log(`seats: ${hit.showTimeLocal} ${areas.map(a => `${a.label} ${a.left}/${a.total}`).join(', ')}`);
+  if (!before || st.seen === false) await say(`${st.reset ? st.reset + '\n\n' : ''}🪑 <b>Now watching every seat change</b>\n${show}\n\n${seatLines(areas)}\nTotal left: <b>${left}</b>\n\nChecked about every minute until showtime.\n${seatLink}`);
+  else if (areas.some(a => before[a.label]?.left !== a.left)) {
+    const d = left - wasLeft;
+    await say(`🔔 <b>Seats changed</b> ${d < 0 ? `(${-d} booked)` : d > 0 ? `(${d} freed)` : ''}\n${show}\n\n${seatLines(areas, before)}\nTotal left: <b>${wasLeft} → ${left}</b>\n${seatLink}`);
+  }
+  delete st.reset;
+  st.seen = true; st.areas = now; st.left = left;
+}
+
+// removes every earlier alert once (the watchlist and what it had sent)
+function resetOnce() {
+  if (state.resetMark === RESET_MARK) return;
+  const n = watchlist.length;
+  watchlist = []; state.movies = {};
+  state.resetMark = RESET_MARK;
+  (state.seat ??= {}).reset = `🧹 Removed all earlier alerts${n ? ` (${n} movie${n > 1 ? 's' : ''})` : ''}.`;
+  console.log('reset: watchlist cleared');
+}
+
 // ---------- main ----------
 async function main() {
   if (process.env.SEND_TEST) {
@@ -271,9 +356,11 @@ async function main() {
     return;
   }
 
+  resetOnce();
   if (process.env.LOOP) return loop();
   try { await readCommands(); } catch (e) { console.error('Telegram commands:', e.message); }
   await checkDistrict();
+  await checkSeats();
   save();
 }
 
@@ -285,8 +372,8 @@ function save() {
 
 // Runs forever: answers Telegram within seconds, checks District every 10 minutes and right after a /watch.
 async function loop() {
-  const EVERY = 10 * 60 * 1000;
-  let last = 0;
+  const EVERY = 10 * 60 * 1000, SEATS_EVERY = 45 * 1000;
+  let last = 0, lastSeats = 0;
   console.log(new Date().toISOString(), 'bot running');
   const started = Date.now();
   for (;;) {
@@ -296,9 +383,14 @@ async function loop() {
       last = Date.now();
       save();
     }
-    if (!TOKEN || !CHAT || DRY) { await new Promise(r => setTimeout(r, 60000)); continue; }
+    if (Date.now() - lastSeats >= SEATS_EVERY) {
+      try { await checkSeats(); } catch (e) { console.error('seats:', e.message); }
+      lastSeats = Date.now();
+      save();
+    }
+    if (!TOKEN || !CHAT || DRY) { await new Promise(r => setTimeout(r, SEATS_EVERY)); continue; }
     try {
-      if (await readCommands(50)) last = 0; // a new movie: check it now
+      if (await readCommands(25)) last = 0; // a new movie: check it now
       save();
     } catch (e) {
       console.error('Telegram:', e.message);
