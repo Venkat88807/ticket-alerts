@@ -300,7 +300,7 @@ async function checkSeats() {
   catch (e) {
     console.error('seats:', e.message);
     const hour = nowIst.slice(0, 13);
-    if (st.errHour !== hour) { st.errHour = hour; await say(`⚠️ Couldn't read District for the ${esc(W.label)} show (${esc(e.message)}). Still trying every minute.`); }
+    if (st.errHour !== hour) { st.errHour = hour; await say(`⚠️ Couldn't read District for the ${esc(W.label)} show (${esc(e.message)}). Still trying every 10 seconds.`); }
     return;
   }
   const hit = list.find(s => s.showDate === W.date && (s.premiumLabel || '').toUpperCase() === W.label
@@ -317,7 +317,7 @@ async function checkSeats() {
   const show = `${head}\n<b>${fmtTime(hit.showTimeLocal)}</b> · ${esc(hit.audi || '')} · ${esc(hit.scrnFmt || '')}`;
   const before = st.areas, wasLeft = st.left;
   console.log(`seats: ${hit.showTimeLocal} ${areas.map(a => `${a.label} ${a.left}/${a.total}`).join(', ')}`);
-  if (!before || st.seen === false) await say(`${st.reset ? st.reset + '\n\n' : ''}🪑 <b>Now watching every seat change</b>\n${show}\n\n${seatLines(areas)}\nTotal left: <b>${left}</b>\n\nChecked about every minute until showtime.\n${seatLink}`);
+  if (!before || st.seen === false) await say(`${st.reset ? st.reset + '\n\n' : ''}🪑 <b>Now watching every seat change</b>\n${show}\n\n${seatLines(areas)}\nTotal left: <b>${left}</b>\n\nChecked every 10 seconds until showtime.\n${seatLink}`);
   else if (areas.some(a => before[a.label]?.left !== a.left)) {
     const d = left - wasLeft;
     await say(`🔔 <b>Seats changed</b> ${d < 0 ? `(${-d} booked)` : d > 0 ? `(${d} freed)` : ''}\n${show}\n\n${seatLines(areas, before)}\nTotal left: <b>${wasLeft} → ${left}</b>\n${seatLink}`);
@@ -372,12 +372,12 @@ function save() {
 
 // Runs forever: answers Telegram within seconds, checks District every 10 minutes and right after a /watch.
 async function loop() {
-  const EVERY = 10 * 60 * 1000, SEATS_EVERY = 45 * 1000;
+  const EVERY = 10 * 60 * 1000, SEATS_EVERY = 10 * 1000;
   let last = 0, lastSeats = 0;
   console.log(new Date().toISOString(), 'bot running');
   const started = Date.now();
   for (;;) {
-    if (Date.now() - started > 30 * 60e3) { save(); process.exit(0); } // run.sh pulls code fixes and starts again
+    if (Date.now() - started > 5 * 60e3) { save(); process.exit(0); } // run.sh pulls code fixes and starts again
     if (Date.now() - last >= EVERY) {
       try { await checkDistrict(); } catch (e) { console.error('check:', e.message); }
       last = Date.now();
@@ -390,7 +390,7 @@ async function loop() {
     }
     if (!TOKEN || !CHAT || DRY) { await new Promise(r => setTimeout(r, SEATS_EVERY)); continue; }
     try {
-      if (await readCommands(25)) last = 0; // a new movie: check it now
+      if (await readCommands(8)) last = 0; // a new movie: check it now
       save();
     } catch (e) {
       console.error('Telegram:', e.message);
