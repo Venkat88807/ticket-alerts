@@ -9,25 +9,31 @@ It messages you when:
   (the switch under the board makes it every single freed seat)
 
 Each watched movie also has a **live board**: one message, edited in place, with the seats left in every upcoming show.
-A show is watched until its own start time and never after it. Nothing is read from District while nothing is watched.
+
+A watch covers every day, one day, or one show. A show is watched until its own start time and never after it;
+a one-day or one-show watch ends by itself when its last show starts. Nothing is read from District while nothing is watched.
 
 ## Use it (from Telegram)
 - Send a movie name ("dada", "avengers"), or `/movies` to pick from what is booking now
-- A movie in more than one language: it asks which. A movie the cinema does not have yet: it finds the title on District and waits for its booking to open
-- Buttons under a board: Screen 7 only · 7 + 5 · all screens · every freed seat · stop
+- It asks which language (when there are two) and which day, then starts. A movie the cinema does not have yet: it finds the title on District and waits for its booking to open
+- Buttons under a board: Screen 7 only · 7 + 5 · all screens · one day · one show · every freed seat · stop. Every alert has a stop button too
 - `/list` the boards again, `/stop` (or just "stop") to stop watching
 
 ## What the numbers are
-Seats left per class come from the cinema's show list on District, read about every 30 seconds per date.
-District refreshes those counts in batches (minutes apart, not live), and they can read a few seats above the seat map,
-because seats sitting in someone's checkout still count. A sold-out class reads 0 in both.
+Seats left per class come from the cinema's show list on District, read once a minute per watched date.
+This is not the live seat map. District refreshes these counts in batches: measured on 2026-12-23, many shows changed in the
+same moment, 2 and then 11 minutes apart, and nothing moved in between. The list trails the seat map: it read 165 while the map
+had 160, and reached 159 two batches later. On 2026-12-17 it showed 3 recliners when the map had none. So an alert can come
+up to about 10 minutes after the seats really moved, and "seats freed" means District's list says so: open the seat map to see what is there.
 Exact seat numbers (which seat was freed) are not available: the seat map needs a key District only gives its own pages.
+Before any alert the page is read a second time, and only what both reads agree on counts.
 
 BookMyShow is not covered. AAA Cinemas, Vizag is not listed there, and BookMyShow's movie pages sit behind a bot check this does not try to pass.
 
 ## Why a phone
-District answers 403 to cloud servers, but serves a normal home or mobile connection. One page is about 40 KB;
-a watched movie costs roughly 0.2-0.4 MB a minute.
+District answers 403 to cloud servers, but serves a normal home or mobile connection. One read is about 40 KB:
+a one-day or one-show watch is one read a minute (about 60 MB a day); an every-day watch reads each open date once a minute
+(five dates: about 300 MB a day). `hotEvery` in config.json is the seconds between reads of a watched date.
 
 ## Phone setup (once)
 1. Install **Termux** from F-Droid (f-droid.org) or its GitHub releases. Optional: **Termux:Boot**, so it restarts after a reboot.
