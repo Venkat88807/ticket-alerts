@@ -336,6 +336,37 @@ function resetOnce() {
   console.log('reset: watchlist cleared');
 }
 
+// ---------- stopped ----------
+// Everything is off (his word, 2026-12-23): no District checks, no seat watch, nothing on the list.
+// The bot stays up only to say so, and to pick up the next version when it is pushed.
+const STOPPED = true;
+const STOP_MARK = 'stopped-2026-12-23';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function stopped() {
+  watchlist = []; state.movies = {};
+  state.seat = { key: SEAT_WATCH.key, done: true };
+  if (state.stoppedSaid !== STOP_MARK) {
+    await say('⏹ <b>All watching is stopped.</b>\nNo shows, no seats, nothing on the list. No more alerts until the new watcher is set up.');
+    state.stoppedSaid = STOP_MARK;
+  }
+  save();
+  if (!process.env.LOOP) return;
+  console.log(new Date().toISOString(), 'stopped: watching nothing');
+  const started = Date.now();
+  while (Date.now() - started < 5 * 60e3) { // then run.sh pulls the code and starts again
+    if (!TOKEN || !CHAT || DRY) { await sleep(10e3); continue; }
+    try {
+      const updates = await tg('getUpdates', { offset: state.telegramOffset, timeout: 8, allowed_updates: ['message'] });
+      for (const u of updates) {
+        state.telegramOffset = u.update_id + 1;
+        if (u.message?.text && String(u.message.chat.id) === String(CHAT)) await say('⏹ Nothing is being watched. The watcher is stopped.');
+      }
+      save();
+    } catch (e) { console.error('Telegram:', e.message); await sleep(15e3); }
+  }
+  save();
+}
+
 // ---------- main ----------
 async function main() {
   if (process.env.SEND_TEST) {
@@ -356,6 +387,7 @@ async function main() {
     return;
   }
 
+  if (STOPPED) return stopped();
   resetOnce();
   if (process.env.LOOP) return loop();
   try { await readCommands(); } catch (e) { console.error('Telegram commands:', e.message); }
