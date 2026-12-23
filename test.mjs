@@ -7,7 +7,7 @@ import { join } from 'node:path';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'ticket-test-'));
 process.env.DRY_RUN = '1';
 delete process.env.TELEGRAM_BOT_TOKEN;
-const { io, state, _test, expire, tick } = await import('./check.mjs');
+const { io, state, _test, expire, tick, cin } = await import('./check.mjs');
 
 // ---- the fake world ----
 const ist = (date, hhmm) => Date.parse(`${date}T${hhmm}:00+05:30`);
@@ -16,11 +16,12 @@ const out = []; let reads = 0;
 io.now = () => clock;
 io.sleep = async () => {};
 io.log = (...a) => out.push(a.join(' '));
-const MOVIES = { DADA: ['Dada', 'Telugu'], AVE: ['Avengers: Doomsday', 'English'], AVT: ['Avengers: Doomsday', 'Telugu'], SPI: ['Spider-Man: Brand New Day', 'English'] };
+const MOVIES = { KING: ['King', 'Hindi'], DADA: ['Dada', 'Telugu'], AVE: ['Avengers: Doomsday', 'English'], AVT: ['Avengers: Doomsday', 'Telugu'], SPI: ['Spider-Man: Brand New Day', 'English'] };
 const world = { dates: ['2026-12-24', '2026-12-25'], shows: [], flicker: null };
-const show = (sid, mid, date, hhmm, audi, label, areas) => ({ sid, mid, date, hhmm, audi, label, areas });
+const show = (sid, mid, date, hhmm, audi, label, areas, cinema = 'aaa') => ({ sid, mid, date, hhmm, audi, label, areas, cinema });
 const A = (rec, plat) => [['RECLINER', rec, 20], ['PLATINUM', plat, 475]];
-function page(date, shows) {
+function page(date, all, cinema) {
+  const shows = all.filter(s => s.cinema === cinema);
   const movies = Object.entries(MOVIES).map(([id, [name, lang]]) => JSON.stringify({ id, frmtId: 'f', label: name, name, lang, scrnFmt: '2D', duration: 150, contentId: 1 }));
   const sess = shows.filter(s => s.date === date).map(s => JSON.stringify({
     sid: s.sid, pid: 1, cid: 1, mid: s.mid, showTimeLocal: `${s.date}T${s.hhmm}:00`, showTimeISO: `${s.date}T${s.hhmm}:00+05:30`, showDate: s.date,
@@ -33,8 +34,9 @@ io.page = async path => {
   if (path.startsWith('/movies/upcoming')) return '<a href="/movies/spider-man-brand-new-day-movie-tickets-MV900">x</a>';
   if (path === '/movies/') return '<a href="/movies/dada-movie-tickets-in-vizag-MV1">x</a>';
   const date = path.match(/fromdate=(\d{4}-\d\d-\d\d)/)[1];
-  if (world.flicker) { const f = world.flicker; world.flicker = null; return page(date, f); }   // one read that disagrees with the next
-  return page(date, world.shows);
+  const cinema = path.includes('sangam') ? 'sangam' : path.includes('aaa-cinemas') ? 'aaa' : 'other';
+  if (world.flicker) { const f = world.flicker; world.flicker = null; return page(date, f, cinema); }   // one read that disagrees with the next
+  return page(date, world.shows, cinema);
 };
 
 // ---- helpers ----
@@ -42,7 +44,7 @@ let failed = 0;
 const take = () => out.splice(0).join('\n');
 const ok = (cond, what, text = '') => { if (cond) console.log('  ok  ', what); else { failed++; console.log('  FAIL', what, text ? '\n' + text.split('\n').map(l => '       | ' + l).join('\n') : ''); } };
 const set = (sid, rec, plat) => { world.shows.find(s => s.sid === sid).areas = A(rec, plat); };
-const read = async date => { clock += 61e3; await _test.readDate(date); await _test.flushBoards(); return take(); };
+const read = async (date, cinema = 'aaa') => { clock += 61e3; await _test.readDate(cin(cinema), date); await _test.flushBoards(); return take(); };
 const { onText, onTap } = _test;
 // taps the button of the newest question whose item matches
 const tap = async pick => { const id = Object.keys(state.menus).at(-1); const i = state.menus[id].findIndex(pick); if (i < 0) throw new Error('no such button'); await onTap(`p:${id}:${i}`); return take(); };
@@ -56,11 +58,13 @@ world.shows = [
   show('a7e', 'AVE', '2026-12-24', '18:40', 'SCREEN 7', 'Q LUXON LED', A(0, 148)),
   show('a7f', 'AVE', '2026-12-24', '22:00', 'SCREEN 7', 'Q LUXON LED', A(4, 300)),
   show('a5t', 'AVT', '2026-12-24', '16:15', 'SCREEN 5', 'BARCO LASER ATMOS', A(0, 296)),
+  show('k1', 'KING', '2026-12-26', '11:00', 'SANGAM 4K DOLBY ATMOS', '', [['PREMIUM', 5, 532], ['NON PREMIUM', 100, 193]], 'sangam'),
+  show('k2', 'KING', '2026-12-26', '14:30', 'SANGAM 4K DOLBY ATMOS', '', [['PREMIUM', 300, 532], ['NON PREMIUM', 100, 193]], 'sangam'),
 ];
 
 console.log('1. he sends a movie name: it asks which day, then watches');
 await onText('dada'); let t = take();
-ok(/Dada<?\/?b?>? at AAA Cinemas, Vizag\. Which day\?/.test(t.replace(/<[^>]+>/g, '')) && /Thu 24 Dec · 2 shows on 7\/5/.test(t) && /Every day, and new dates/.test(t), 'it asks which day, with the shows on his screens counted', t);
+ok(/Dada at AAA Cinemas\. Which day\?/.test(t) && /Thu 24 Dec · 2 shows on 7\/5/.test(t) && /Every day, and new dates/.test(t), 'it asks which day, with the shows on his screens counted', t);
 ok(state.watches.length === 0, 'nothing is watched before he answers');
 t = await tap(it => it.date === '');
 ok(/👁 Dada/.test(t) && /every day/.test(t) && /9:00 AM/.test(t) && /1:05 PM/.test(t), 'every day: a board with the Screen 7 and Screen 5 shows', t);
@@ -93,7 +97,7 @@ console.log('6. a new date opens');
 world.dates.push('2026-12-26');
 world.shows.push(show('s7d', 'DADA', '2026-12-26', '09:00', 'SCREEN 7', 'Q LUXON LED', A(20, 475)));
 await read('2026-12-24'); take();                       // any read learns the new date
-ok(state.dates.includes('2026-12-26'), 'the new date is known');
+ok(state.dates.aaa.includes('2026-12-26'), 'the new date is known');
 t = await read('2026-12-26');
 ok(/Booking opened/.test(t) && /Sat 26 Dec/.test(t), 'alert: booking opened on Sat 26 Dec', t);
 
@@ -125,7 +129,7 @@ console.log('10. two languages, then ONE DAY: the watch ends when that day\'s la
 await onText('avengers'); t = take();
 ok(/in English and Telugu\. Which one\?/.test(t) && /\[English\]/.test(t), 'it asks which language', t);
 t = await tap(it => it.lang === 'English');
-ok(/Avengers: Doomsday · English at AAA Cinemas, Vizag\. Which day\?/.test(t) && /Thu 24 Dec · 2 shows on 7\/5/.test(t), 'then which day', t);
+ok(/Avengers: Doomsday · English at AAA Cinemas\. Which day\?/.test(t) && /Thu 24 Dec · 2 shows on 7\/5/.test(t), 'then which day', t);
 t = await tap(it => it.date === '2026-12-24');
 ok(/👁 Avengers: Doomsday · English/.test(t) && /Thu 24 Dec only/.test(t) && /6:40 PM/.test(t) && /10:00 PM/.test(t) && !/4:15 PM/.test(t), 'a board for Thu 24 Dec, English only (no Telugu 4:15 PM)', t);
 const av = watch('Avengers: Doomsday');
@@ -135,7 +139,7 @@ ok(!/Avengers/.test(t), 'a new show on another day is not its business', t);
 clock = ist('2026-12-24', '18:40') + 1000; await expire(); take();
 ok(state.watches.includes(av) && !av.shows.a7e && av.shows.a7f, 'after 6:40 PM starts, the watch lives on for the 10:00 PM show');
 clock = ist('2026-12-24', '22:00') + 1000; await expire(); t = take();
-ok(!state.watches.includes(av) && /The last show on Thu 24 Dec on your screens has started\. This watch has ended/.test(t), 'after 10:00 PM starts, the watch ends by itself with one line', t);
+ok(!state.watches.includes(av) && /The last show on Thu 24 Dec at AAA Cinemas has started\. This watch has ended/.test(t), 'after 10:00 PM starts, the watch ends by itself with one line', t);
 set('a7f', 20, 475); reads = 0; clock += 10 * 60e3; for (let i = 0; i < 6; i++) { clock += 61e3; await tick(); } t = take();
 ok(!/Avengers/.test(t), 'and nothing about it ever alerts again', t);
 
@@ -151,12 +155,14 @@ world.shows.find(s => s.sid === 's7c').areas = A(0, 470); await read('2026-12-25
 set('s7c', 3, 470); t = await read('2026-12-25');
 ok(/Seats freed/.test(t) && /Recliner 0 → 3/.test(t) && !/9:00 AM/.test(t), 'seats freed in that show alert; the other shows of the day are left out', t);
 clock = ist('2026-12-25', '15:25') + 1000; await expire(); t = take();
-ok(!state.watches.includes(dada) && /The 3:25 PM show on Fri 25 Dec has started\. This watch has ended/.test(t), 'at 3:25 PM the watch ends by itself', t);
+ok(!state.watches.includes(dada) && /The 3:25 PM show on Fri 25 Dec at AAA Cinemas has started\. This watch has ended/.test(t), 'at 3:25 PM the watch ends by itself', t);
 
 console.log('12. a movie the cinema does not have yet');
 await onText('spider man'); t = take();
-ok(/isn't showing at/.test(t) && /Spider Man Brand New Day/.test(t), 'it finds the title on District and asks', t);
+ok(/isn't showing at AAA Cinemas and Sangam yet/.test(t) && /Spider Man Brand New Day/.test(t), 'it finds the title on District and asks', t);
 t = await tap(it => it.name === 'Spider Man Brand New Day');
+ok(/Wait for Spider Man Brand New Day where\?/.test(t) && /\[Sangam\]/.test(t) && /\[Both\]/.test(t), 'it asks at which theatre to wait', t);
+t = await tap(it => it.cins.length === 1 && it.cins[0] === 'aaa');
 ok(/Not at this cinema yet/.test(t), 'the board says it is waiting', t);
 world.shows.push(show('sp7', 'SPI', '2026-12-26', '21:00', 'SCREEN 7', 'Q LUXON LED', A(20, 475)));
 t = await read('2026-12-26');
@@ -171,8 +177,26 @@ set('sp7', 20, 470); await read('2026-12-26'); take();
 set('sp7', 20, 471); t = await read('2026-12-26');
 ok(/Seats freed/.test(t) && /Platinum 470 → 471/.test(t), 'every freed seat: one seat back is an alert', t);
 
+console.log('13b. A SECOND THEATRE: Sangam, a single screen');
+await onText('king'); t = take();
+ok(/King at Sangam\. Which day\?/.test(t) && /Sat 26 Dec · 2 shows/.test(t), 'a movie only at Sangam goes straight to the day question', t);
+t = await tap(it => it.date === '2026-12-26');
+ok(/👁 King/.test(t) && /Sangam · Sat 26 Dec only/.test(t) && /11:00 AM<?\/?c?o?d?e?>? · Premium 5\/532/.test(t.replace(/<[^>]+>/g, '')) && !/Screen 7 only/.test(t), 'its board: the theatre, no screen buttons, seats per class', t);
+world.shows.find(s => s.sid === 'k1').areas = [['PREMIUM', 7, 532], ['NON PREMIUM', 100, 193]];
+t = await read('2026-12-26', 'sangam');
+ok(/Seats freed/.test(t) && /Premium 5 → 7\/532/.test(t) && /\nSangam\n/.test(t), 'his example: 5 available becomes 7, an alert that names the theatre', t);
+world.shows.push(show('d-s', 'DADA', '2026-12-26', '18:00', 'SANGAM 4K DOLBY ATMOS', '', [['PREMIUM', 500, 532]], 'sangam'));
+world.shows.push(show('d-a', 'DADA', '2026-12-26', '09:00', 'SCREEN 7', 'Q LUXON LED', A(20, 475)));
+clock += 2 * 60e3; await onText('dada'); t = take();
+ok(/Dada is at AAA Cinemas and Sangam\. Where\?/.test(t) && /\[Both\]/.test(t), 'a movie at both theatres: it asks where', t);
+t = await tap(it => it.cins.length === 2);
+ok(/Dada at AAA Cinemas and Sangam\. Which day\?/.test(t), 'then which day', t);
+t = await tap(it => it.date === '2026-12-26');
+ok(state.watches.filter(w => w.name === 'Dada').map(w => w.cinema).sort().join() === 'aaa,sangam' && /AAA Cinemas · ⭐ Screen 7 \+ Screen 5 · Sat 26 Dec only/.test(t) && /Sangam · Sat 26 Dec only/.test(t), 'two watches, one board each', t);
+for (const w of state.watches.filter(w => w.name === 'Dada' || w.name === 'King')) await onTap(`x:${w.id}`); take();
+
 console.log('14. "stop" stops, it never starts a watch for a movie called stop');
-await onText('dada'); await tap(it => it.date === '2026-12-26'); take();
+await onText('avengers'); await tap(it => it.date === ''); take();   // by now only the English shows are still ahead
 await onText('stop'); t = take();
 ok(/Stop which one\?/.test(t) && state.watches.length === 2, 'two watches: it asks which', t);
 await onTap('xa'); t = take();
@@ -181,7 +205,7 @@ reads = 0; for (let i = 0; i < 10; i++) { clock += 5 * 60e3; await tick(); }
 ok(reads === 0 && take() === '', 'with nothing watched, ten turns of the loop read nothing from District and say nothing');
 
 console.log('15. an every-day watch ends when the movie has left the cinema');
-await onText('dada'); await tap(it => it.date === ''); take();
+await onText('dada'); await tap(it => it.cins.length === 1 && it.cins[0] === 'aaa'); await tap(it => it.date === ''); take();
 world.shows = world.shows.filter(s => s.mid !== 'DADA');
 clock += 80 * 3600e3; await expire(); t = take();   // every show it knew has started, and the movie was last seen over 36 h ago
 ok(/This watch has ended/.test(t) && state.watches.length === 0, 'ended by itself, with one line', t);

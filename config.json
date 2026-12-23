@@ -1,6 +1,21 @@
 {
-  "cinemaPath": "/movies/aaa-cinemas-vizag-CD1102411",
-  "cinemaName": "AAA Cinemas, Vizag",
-  "prefer": ["SCREEN 7", "SCREEN 5"],
-  "star": "SCREEN 7"
+  "cinemas": [
+    { "id": "aaa", "on": true, "name": "AAA Cinemas", "path": "/movies/aaa-cinemas-vizag-CD1102411", "prefer": ["SCREEN 7", "SCREEN 5"], "star": "SCREEN 7" },
+    { "id": "sangam", "on": true, "name": "Sangam", "path": "/movies/sangam-theatre-dondaparthy-vizag-CD677" },
+    { "id": "kameswari", "name": "Kameswari & Kinnera", "path": "/movies/kameswari-kinnera-a-c-laser-4k-projection-dolby-atmos-7-1-ultrasound-vizag-CD4000" },
+    { "id": "inox-varun", "name": "INOX Varun Beach", "path": "/movies/inox-varun-beach-maharanipet-vizag-CD1029271" },
+    { "id": "inox-chitralaya", "name": "INOX Chitralaya Mall", "path": "/movies/inox-chitralayaa-mall-chitralayaa-vizag-CD1029274" },
+    { "id": "inox-maddilapalem", "name": "INOX CMR Central, Maddilapalem", "path": "/movies/inox-cmr-central-maddilapalem-vizag-CD1029273" },
+    { "id": "inox-gajuwaka", "name": "INOX CMR Central, Gajuwaka", "path": "/movies/inox-cmr-central-gajuwaka-vizag-CD1029270" },
+    { "id": "miraj", "name": "Miraj, Dondaparthy", "path": "/movies/miraj-cinemas-bhupathi-surya-central-visakhapatnam-CD1035674" },
+    { "id": "cinepolis", "name": "Cinepolis Sreekanya, Madhurawada", "path": "/movies/cinepolis-sreekanya-cineglitz-madhurwada-vizag-CD9431" },
+    { "id": "mukta", "name": "Asian Mukta A2, Gajuwaka", "path": "/movies/asian-mukta-a2-cinemas-vmr-mall-laser-4k-dolby-atmos-aganampudi-gajuwaka-CD1041782" },
+    { "id": "stbl-mwada", "name": "STBL, Madhurawada", "path": "/movies/stbl-cinemas-multiplex-m-wada-CD7400" },
+    { "id": "stbl-slnagar", "name": "STBL, Sheelanagar", "path": "/movies/stbl-cinemas-multiplex-sl-nagar-vizag-CD889" },
+    { "id": "stbl-sabbavaram", "name": "STBL Balaji, Sabbavaram", "path": "/movies/stbl-balaji-village-cinema-sabbavaram-vizag-CD7397" },
+    { "id": "aruna", "name": "Aruna Picture Palace", "path": "/movies/aruna-picture-palace-2k-a-c-vizag-CD1100595" },
+    { "id": "annapurna", "name": "Annapurna, Kurmannapalem", "path": "/movies/annapurna-a-c-2k-dolby-digital-kurmananapalem-vizag-CD7134" },
+    { "id": "likitha", "name": "SVC Likitha, Sriharipuram", "path": "/movies/svc-likitha-a-c-dts-sriharipuram-vizag-CD4714" },
+    { "id": "seetharamayya", "name": "SVC Sri Seetharamayya, Parawada", "path": "/movies/svc-sri-seetharamayya-cine-complex-edulapaka-bonangi-parawada-vizag-CD28206" }
+  ]
 }
