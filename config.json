@@ -1,7 +1,6 @@
 {
-  "city": "vizag",
-  "cityName": "Visakhapatnam",
-  "cinema": "AAA Cinemas",
-  "language": "English",
-  "dates": ["2026-12-18", "2026-12-19", "2026-12-20"]
+  "cinemaPath": "/movies/aaa-cinemas-vizag-CD1102411",
+  "cinemaName": "AAA Cinemas, Vizag",
+  "prefer": ["SCREEN 7", "SCREEN 5"],
+  "star": "SCREEN 7"
 }
