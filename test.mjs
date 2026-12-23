@@ -7,7 +7,13 @@ import { join } from 'node:path';
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'ticket-test-'));
 process.env.DRY_RUN = '1';
 delete process.env.TELEGRAM_BOT_TOKEN;
-const { io, state, _test, expire, tick, cin } = await import('./check.mjs');
+const { io, state, _test, expire, tick, cin, config } = await import('./check.mjs');
+// the test's own theatres, whatever config.json holds: a multiplex and a single screen on District, a single screen on Justickets
+config.cinemas = [
+  { id: 'aaa', on: true, name: 'AAA Cinemas', path: '/movies/aaa-cinemas-vizag-CD1102411', prefer: ['SCREEN 7', 'SCREEN 5'], star: 'SCREEN 7' },
+  { id: 'sangam', on: true, name: 'Sangam', path: '/movies/sangam-theatre-dondaparthy-vizag-CD677' },
+  { id: 'melody', name: 'Melody', source: 'justickets', city: 'visakhapatnam', theatre: 'sri-melody-theatre-jagadamba-junction' },
+];
 
 // ---- the fake world ----
 const ist = (date, hhmm) => Date.parse(`${date}T${hhmm}:00+05:30`);
@@ -37,6 +43,21 @@ io.page = async path => {
   const cinema = path.includes('sangam') ? 'sangam' : path.includes('aaa-cinemas') ? 'aaa' : 'other';
   if (world.flicker) { const f = world.flicker; world.flicker = null; return page(date, f, cinema); }   // one read that disagrees with the next
   return page(date, world.shows, cinema);
+};
+
+// Justickets' open files, made up: the city file, one file per movie, and one show's free seats
+const JTM = [{ id: 'M-NBK', name: 'NBK Dada', language: 'Telugu', url: 'nbk-dada' }];
+world.jt = [];   // { id, movie, date, hhmm, classes: [[name, left, total]], seats: [...] }
+io.json = async url => {
+  reads++;
+  const T = { id: 'T-MEL', url: 'sri-melody-theatre-jagadamba-junction', name: 'Sri Melody Theatre' };
+  if (url.endsWith('JUSTICKETS.visakhapatnam.v1.json')) return { theatres: [T], movies: JTM, filters: world.jt.map(x => ({ theatre: T.id, movie: JTM.find(m => m.url === x.movie).id })) };
+  const mv = url.match(/JUSTICKETS\.visakhapatnam\.([a-z0-9-]+)\.v1\.json$/);
+  if (mv) return { sessions: world.jt.filter(x => x.movie === mv[1]).map(x => ({ id: x.id, time: `${x.date}T${x.hhmm}:00.000+05:30`, language: 'Telugu', experiences: ['2D'],
+    screen: { name: 'Melody', theatre: { url: T.url } }, classes: x.classes.map(([name, availability, total_seats]) => ({ name, availability, total_seats, price: 195 })) })) };
+  const av = url.match(/availability\?session_id=([^&]+)/);
+  if (av) return { id: av[1], blockedSeats: [], availableSeats: world.jt.find(x => x.id === av[1])?.seats ?? [] };
+  throw new Error('unexpected url ' + url);
 };
 
 // ---- helpers ----
@@ -194,6 +215,34 @@ ok(/Dada at AAA Cinemas and Sangam\. Which day\?/.test(t), 'then which day', t);
 t = await tap(it => it.date === '2026-12-26');
 ok(state.watches.filter(w => w.name === 'Dada').map(w => w.cinema).sort().join() === 'aaa,sangam' && /AAA Cinemas · ⭐ Screen 7 \+ Screen 5 · Sat 26 Dec only/.test(t) && /Sangam · Sat 26 Dec only/.test(t), 'two watches, one board each', t);
 for (const w of state.watches.filter(w => w.name === 'Dada' || w.name === 'King')) await onTap(`x:${w.id}`); take();
+
+console.log('13c. JUSTICKETS: Melody, with the seats named');
+await onTap('c:melody'); t = take();
+ok(/\[✓ Melody · Justickets\]/.test(t), '/cinemas: Melody switched on', t);
+world.jt = [
+  { id: 'j1', movie: 'nbk-dada', date: '2026-12-26', hhmm: '14:30', classes: [['Premium', 5, 575], ['Non Premium', 0, 202]], seats: [] },
+  { id: 'j2', movie: 'nbk-dada', date: '2026-12-26', hhmm: '21:45', classes: [['Premium', 300, 575], ['Non Premium', 100, 202]], seats: [] },
+];
+clock += 2 * 60e3; await onText('nbk'); t = take();
+ok(/NBK Dada at Melody\. Which day\?/.test(t) && /Sat 26 Dec · 2 shows/.test(t), 'a movie read from Justickets: which day', t);
+t = await tap(it => it.date === '2026-12-26');
+ok(/👁 NBK Dada/.test(t) && /Melody · Sat 26 Dec only/.test(t) && /2:30 PM · Non Premium 0\/202 · Premium 5\/575/.test(t) && /from Justickets/.test(t), 'its board, seats per class, from Justickets', t);
+Object.assign(world.jt[0], { classes: [['Premium', 7, 575], ['Non Premium', 0, 202]], seats: ['Premium_H4', 'Premium_H6', 'Premium_I22', 'Premium_H20', 'Premium_I1', 'Premium_I7', 'Premium_H2'] });
+t = await read('2026-12-26', 'melody');
+ok(/Seats freed/.test(t) && /Premium 5 → 7\/575/.test(t) && /Free now: Premium: H2, H4, H6, H20, I1, I7, I22/.test(t) && /on Justickets/.test(t), 'seats freed, and it names the free seats', t);
+world.jt.push({ id: 'j3', movie: 'nbk-dada', date: '2026-12-27', hhmm: '11:00', classes: [['Premium', 575, 575]], seats: [] });
+t = await read('2026-12-27', 'melody');
+ok(!/Booking opened/.test(t), 'a one-day watch says nothing about another day', t);
+world.shows.push(show('d-a2', 'DADA', '2026-12-27', '09:00', 'SCREEN 7', 'Q LUXON LED', A(20, 475)));
+clock += 2 * 60e3; await onText('dada'); t = take();
+ok(/“dada” matches more than one title/.test(t) && /\[Dada · AAA Cinemas and Sangam\]/.test(t) && /\[NBK Dada · Melody\]/.test(t) && /They are the same movie: all of these/.test(t), 'two spellings of one movie: it asks, and offers "the same movie"', t);
+t = await tap(it => it.t === 'same');
+ok(/Dada is at AAA Cinemas, Sangam and Melody\. Where\?/.test(t) && /\[All 3\]/.test(t), 'then where, across both sites', t);
+t = await tap(it => it.cins.length === 3);
+t = await tap(it => it.date === '2026-12-27');
+ok(state.watches.filter(w => w.date === '2026-12-27').map(w => `${w.cinema}:${w.name}`).sort().join() === 'aaa:Dada,melody:NBK Dada,sangam:Dada', 'one watch at each theatre, each under that site\'s own title', t);
+for (const w of state.watches.filter(w => /Dada/.test(w.name))) await onTap(`x:${w.id}`); take();
+await onTap('c:melody'); take();
 
 console.log('14. "stop" stops, it never starts a watch for a movie called stop');
 await onText('avengers'); await tap(it => it.date === ''); take();   // by now only the English shows are still ahead

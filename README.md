@@ -1,8 +1,9 @@
 # Ticket watcher
 
-A Telegram bot that watches cinemas on District (district.in) for the movies you pick. It starts with **AAA Cinemas, Vizag**
-(on Screen 7, Q LUXON LED, and Screen 5, Barco Laser Atmos) and **Sangam**; `/cinemas` switches on any other Vizag cinema
-District has. It runs on an Android phone in Termux.
+A Telegram bot that watches cinemas for the movies you pick, on two ticket sites: District (district.in) and Justickets
+(justickets.in). It starts with **AAA Cinemas, Vizag** (District; on Screen 7, Q LUXON LED, and Screen 5, Barco Laser Atmos),
+**Sangam**, **Melody** and **Jagadamba** (Justickets) and **Sarat** (District); `/cinemas` switches on the other Vizag cinemas
+in `config.json`. It runs on an Android phone in Termux.
 
 It messages you when:
 - **booking opens**: a new show of a watched movie on a watched screen (a new date, or a show added to a date)
@@ -21,7 +22,11 @@ a one-day or one-show watch ends by itself when its last show starts. Nothing is
 - `/list` the boards again, `/cinemas` which theatres a movie name is looked for in, `/stop` (or just "stop") to stop watching
 
 ## What the numbers are
-Seats left per class come from the cinema's show list on District, read once a minute per watched date.
+**Justickets theatres** (Sangam, Melody, Jagadamba): seats left per class come from Justickets' open data, one file per movie,
+refreshed about every two minutes, read once a minute. A "seats freed" alert also names the free seats of that class
+("Free now: Premium: H4, H6") when there are 16 or fewer. A read covers every date of the theatre at once.
+
+**District theatres** (AAA and the rest): seats left per class come from the cinema's show list on District, read once a minute per watched date.
 This is not the live seat map. District refreshes these counts in batches: measured on 2026-12-23, many shows changed in the
 same moment, 2 and then 11 minutes apart, and nothing moved in between. The list trails the seat map: it read 165 while the map
 had 160, and reached 159 two batches later. On 2026-12-17 it showed 3 recliners when the map had none. So an alert can come
@@ -29,9 +34,15 @@ up to about 10 minutes after the seats really moved, and "seats freed" means Dis
 Exact seat numbers (which seat was freed) are not available: the seat map needs a key District only gives its own pages.
 Before any alert the page is read a second time, and only what both reads agree on counts.
 
-BookMyShow is not covered: its movie and theatre pages sit behind a bot check this does not try to pass. So a theatre that sells
-only there cannot be watched. Checked on 2026-12-23: Sarat and Jagadamba are on BookMyShow only, Melody is on neither list,
-Sangam is on both and is watched through District. AAA Cinemas, Vizag is on District only.
+BookMyShow is not a source: its movie pages, theatre pages and app addresses all answer a plain request with a bot check
+(checked again on 2026-12-23), it has no public API, and this does not try to pass a bot check. Theatres are reached through
+the other sites that sell for them:
+- **Melody** and **Sangam** sell on Justickets, with live counts. (District lists Sangam too, but showed every show at full capacity
+  while Justickets showed the real numbers, so Sangam is read from Justickets.)
+- **Jagadamba** has a Justickets page (Jagadamba Complex) with no shows on it on 2026-12-23: the watch waits there.
+- **Sarat** has a District page with no shows on it on 2026-12-23: the watch waits there. Today it sells on BookMyShow only.
+The two sites spell some titles their own way ("Dada" on District, "NBK Dada" on Justickets): when a name matches more than one
+title the bot asks, and "They are the same movie" watches it everywhere under each site's own title.
 
 ## Why a phone
 District answers 403 to cloud servers, but serves a normal home or mobile connection. One read is about 40 KB:
@@ -49,7 +60,8 @@ State and secrets live in `~/ticket-data` on the phone, never in this repo. Log:
 A push to this repo reaches the phone within 5 minutes by itself.
 
 ## Settings (`config.json`)
-`cinemas`: each with its page on District (`path`), a `name`, `on` (searched from the start), and for a multiplex `prefer`
+`cinemas`: each with a `name`, `on` (searched from the start), and either its page on District (`path`) or, with
+`"source": "justickets"`, its `city` and `theatre` as in its Justickets address; for a multiplex `prefer`
 (the screens a new watch starts on) and `star` (the favourite). A cinema without `prefer` is watched whole.
 
 ## Test

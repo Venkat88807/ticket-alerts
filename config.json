@@ -1,7 +1,10 @@
 {
   "cinemas": [
     { "id": "aaa", "on": true, "name": "AAA Cinemas", "path": "/movies/aaa-cinemas-vizag-CD1102411", "prefer": ["SCREEN 7", "SCREEN 5"], "star": "SCREEN 7" },
-    { "id": "sangam", "on": true, "name": "Sangam", "path": "/movies/sangam-theatre-dondaparthy-vizag-CD677" },
+    { "id": "sangam", "on": true, "name": "Sangam", "source": "justickets", "city": "visakhapatnam", "theatre": "sangam-4k-dolby-atmos-dwaraka-nagar" },
+    { "id": "melody", "on": true, "name": "Melody", "source": "justickets", "city": "visakhapatnam", "theatre": "sri-melody-theatre-jagadamba-junction" },
+    { "id": "jagadamba", "on": true, "name": "Jagadamba", "source": "justickets", "city": "visakhapatnam", "theatre": "jagadamba-complex-jagadamba-junction" },
+    { "id": "sarat", "on": true, "name": "Sarat", "path": "/movies/sarat-theatre-CD679" },
     { "id": "kameswari", "name": "Kameswari & Kinnera", "path": "/movies/kameswari-kinnera-a-c-laser-4k-projection-dolby-atmos-7-1-ultrasound-vizag-CD4000" },
     { "id": "inox-varun", "name": "INOX Varun Beach", "path": "/movies/inox-varun-beach-maharanipet-vizag-CD1029271" },
     { "id": "inox-chitralaya", "name": "INOX Chitralaya Mall", "path": "/movies/inox-chitralayaa-mall-chitralayaa-vizag-CD1029274" },
@@ -16,6 +19,7 @@
     { "id": "aruna", "name": "Aruna Picture Palace", "path": "/movies/aruna-picture-palace-2k-a-c-vizag-CD1100595" },
     { "id": "annapurna", "name": "Annapurna, Kurmannapalem", "path": "/movies/annapurna-a-c-2k-dolby-digital-kurmananapalem-vizag-CD7134" },
     { "id": "likitha", "name": "SVC Likitha, Sriharipuram", "path": "/movies/svc-likitha-a-c-dts-sriharipuram-vizag-CD4714" },
-    { "id": "seetharamayya", "name": "SVC Sri Seetharamayya, Parawada", "path": "/movies/svc-sri-seetharamayya-cine-complex-edulapaka-bonangi-parawada-vizag-CD28206" }
+    { "id": "seetharamayya", "name": "SVC Sri Seetharamayya, Parawada", "path": "/movies/svc-sri-seetharamayya-cine-complex-edulapaka-bonangi-parawada-vizag-CD28206" },
+    { "id": "sukanya", "name": "Sukanya Complex, Gopalapatnam", "source": "justickets", "city": "visakhapatnam", "theatre": "sukanya-complex-gopalapatnam" }
   ]
 }

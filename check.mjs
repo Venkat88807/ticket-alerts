@@ -1,5 +1,7 @@
-// Ticket watcher: the cinemas you choose on District (config.json: AAA Cinemas and Sangam to start), the movies you pick,
-// the screens you prefer.
+// Ticket watcher: the cinemas you choose (config.json), the movies you pick, the screens you prefer.
+// Two sources, both read as any visitor's browser reads them: District (district.in) and Justickets (justickets.in),
+// whose open data carries seats per class for every show and the exact free seats of one show.
+// BookMyShow is not a source: its pages sit behind a bot check, and this never tries to pass one.
 // A Telegram bot that runs on an Android phone in Termux (run.sh). No dependencies (Node 20+).
 // District refuses cloud servers, so it runs on a home or mobile connection.
 //
@@ -59,6 +61,13 @@ state.on ??= {};
 if (Array.isArray(state.dates)) state.dates = { [config.cinemas[0].id]: state.dates };   // from before there was more than one cinema
 for (const w of state.watches) w.cinema ??= config.cinemas[0].id;
 export const cin = id => config.cinemas.find(c => c.id === id) ?? config.cinemas[0];
+const isJT = c => c.source === 'justickets';
+const srcName = c => isJT(c) ? 'Justickets' : 'District';
+// a cinema that moved to another source (Sangam: District's counts there were not live): its watches start again, quietly
+for (const w of state.watches) {
+  const src = cin(w.cinema).source ?? 'district';
+  if ((w.src ?? 'district') !== src) { w.src = src; w.exact = false; w.resync = true; }
+}
 const isOn = c => state.on[c.id] ?? !!c.on;
 const active = () => config.cinemas.filter(isOn);
 state.menus ??= {};
@@ -87,6 +96,11 @@ export const io = {
     if (!j.ok) throw new Error(`Telegram ${method}: ${j.description}`);
     return j.result;
   },
+  async json(url) {
+    const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'application/json' } });
+    if (!r.ok) { const e = new Error(`Justickets answered ${r.status}`); e.status = r.status; throw e; }
+    return r.json();
+  },
   sleep: ms => new Promise(r => setTimeout(r, ms)),
   log: (...a) => console.log(...a),
 };
@@ -96,7 +110,7 @@ const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 export const slug = s => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
   .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const pretty = s => s.split('-').map(w => w[0]?.toUpperCase() + w.slice(1)).join(' ');
-const nice = label => label.toLowerCase().replace(/(^|[\s(])[a-z]/g, c => c.toUpperCase()).replace(/\b\w*\d\w*\b/g, m => m.toUpperCase());   // "4K", "3D" stay as they are
+const nice = label => label.toLowerCase().replace(/(^|[\s(-])[a-z]/g, c => c.toUpperCase()).replace(/\b\w*\d\w*\b/g, m => m.toUpperCase());   // "4K", "3D" stay as they are
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const IST = 5.5 * 3600e3;
@@ -106,7 +120,7 @@ const fmtTime = hhmm => { let [h, m] = hhmm.split(':').map(Number); const ap = h
 const clock = (ms = io.now()) => fmtTime(new Date(ms + IST).toISOString().slice(11, 16));
 const screenName = audi => /^SCREEN \d+$/.test(audi) ? 'Screen ' + audi.slice(7) : nice(audi);
 const screenShort = audi => /^SCREEN \d+$/.test(audi) ? 'S' + audi.slice(7) : nice(audi);
-const cinemaLink = (c, date) => `${BASE}${c.path}?fromdate=${date}`;
+const cinemaLink = (c, date) => isJT(c) ? `https://www.justickets.in/${c.city}/${c.theatre}` : `${BASE}${c.path}?fromdate=${date}`;
 
 // ---------- Telegram ----------
 // Messages are Telegram HTML: <b>, <code>, <a>. Anything from outside goes through esc().
@@ -174,7 +188,64 @@ function wouldAlert(c, date, shows) {
   }));
 }
 
+// ---------- Justickets: one open file per city, one per movie ----------
+// The city file says which movies play at which theatre; a movie's file carries every show of it in the city with the seats
+// left per class. Both are plain public files, refreshed about every two minutes. A read covers every date of the theatre at once.
+const JT = 'https://data.justickets.co/datapax';
+const jtCache = new Map();   // url -> { at, data }: two theatres read in the same minute share the files
+async function jtGet(file) {
+  const url = `${JT}/${file}`, hit = jtCache.get(url);
+  if (hit && io.now() - hit.at < 50e3) return hit.data;
+  const data = await io.json(url);
+  jtCache.set(url, { at: io.now(), data });
+  return data;
+}
+async function jtShows(c) {
+  const city = await jtGet(`JUSTICKETS.${c.city}.v1.json`);
+  const th = (city.theatres ?? []).find(t => t.url === c.theatre);
+  if (!th) return [];   // not listed right now: nothing is on sale there
+  const playing = new Set((city.filters ?? []).filter(f => f.theatre === th.id).map(f => f.movie));
+  const shows = new Map();
+  for (const m of (city.movies ?? []).filter(m => playing.has(m.id))) {
+    let file; try { file = await jtGet(`JUSTICKETS.${c.city}.${m.url}.v1.json`); } catch (e) { io.log('justickets', m.url, e.message); continue; }
+    for (const x of file.sessions ?? []) {
+      const at = Date.parse(x.time);
+      if (x.screen?.theatre?.url !== c.theatre || !Number.isFinite(at)) continue;
+      shows.set(x.id, {
+        sid: x.id, date: x.time.slice(0, 10), at, time: x.time.slice(11, 16),
+        audi: x.screen.name || '', label: '', fmt: x.experiences?.find(e => /^(\dD|IMAX|4DX)/i.test(e)) || '', lang: x.language || m.language || '',
+        name: m.name, key: slug(m.name),
+        areas: (x.classes ?? []).map(a => ({ label: a.name, left: a.availability, total: a.total_seats, price: a.price })).sort((p, q) => p.label.localeCompare(q.label)),   // the file lists them in no fixed order
+      });
+    }
+  }
+  return [...shows.values()].sort((a, b) => a.at - b.at);
+}
+// the free seats of one show right now, by class: { Premium: ['H4', 'H6'] }
+async function jtSeats(sid) {
+  const a = await io.json(`https://pm.justickets.co/availability?session_id=${sid}&channel=JUSTICKETS-WEB&platform=WEB`);
+  const out = {};
+  for (const id of a.availableSeats ?? []) { const i = id.lastIndexOf('_'); (out[id.slice(0, i)] ??= []).push(id.slice(i + 1)); }
+  const order = x => [x.replace(/\d+$/, ''), Number(x.match(/\d+$/)?.[0] ?? 0)];
+  for (const k of Object.keys(out)) out[k].sort((p, q) => { const [a1, a2] = order(p), [b1, b2] = order(q); return a1.localeCompare(b1) || a2 - b2; });
+  return out;
+}
+async function readJT(c) {
+  const shows = await jtShows(c), now = io.now(), today = istDay();
+  const byDay = {};
+  for (const s of shows) if (s.date >= today) (byDay[s.date] ??= []).push(s);
+  // every date it has shows on, plus the dates a watch still holds shows for (so a pulled show is noticed)
+  const held = state.watches.filter(w => w.cinema === c.id).flatMap(w => Object.values(w.shows).map(x => x.date));
+  const dates = [...new Set([...Object.keys(pages[c.id] ?? {}), ...Object.keys(byDay), ...held])].filter(d => d >= today).sort();
+  lastRead[`${c.id}|*`] = now;
+  pages[c.id] = {};
+  state.dates[c.id] = Object.keys(byDay).sort();
+  io.log(new Date().toISOString(), `read ${c.id}: ${shows.length} shows on ${Object.keys(byDay).length} dates`);
+  for (const d of dates) { pages[c.id][d] = { at: now, shows: byDay[d] ?? [] }; await processPage(c, d, byDay[d] ?? []); }
+}
+
 async function readDate(c, date) {
+  if (isJT(c)) return readJT(c);
   const get = async () => { const p = parseCinema(await io.page(`${c.path}?fromdate=${date}`)); p.shows = p.shows.filter(s => s.date === date); return p; }; // District shows another date when this one has no shows
   let p = await get();
   // District's counts flicker between reads. Before an alert, read once more: only what both reads agree on counts
@@ -202,6 +273,7 @@ async function readDate(c, date) {
 // every open date of one cinema, read once (when he picks a movie, and for /movies); the regular loop reads one date at a time
 async function sweep(c) {
   if (io.now() - (sweptAt[c.id] ?? 0) < 60e3) return;
+  if (isJT(c)) { await readJT(c); sweptAt[c.id] = io.now(); return; }
   const today = istDay();
   await readDate(c, today);
   for (const d of state.dates[c.id] ?? []) if (d !== today) { await io.sleep(300); try { await readDate(c, d); } catch (e) { io.log('sweep', c.id, d, e.message); } }
@@ -247,6 +319,7 @@ const onScreen = (w, s) => !w.screens || w.screens.includes(s.audi);
 // What a watch covers: every day, one day, or one show (his pick). A day or a show watch ends by itself.
 const inScope = (w, s) => (!w.date || s.date === w.date) && (!w.only || s.sid === w.only);
 const scopeText = w => w.only ? `only the ${fmtTime(w.onlyTime)} show, ${fmtDate(w.date)}` : w.date ? `${fmtDate(w.date)} only` : 'every day';
+const keyAt = (m, id) => m.keys?.[id] ?? m.key;
 const title = w => `${esc(w.name)}${w.lang ? ' · ' + esc(w.lang) : ''}`;
 const screensText = w => !w.screens ? 'all screens' : w.screens.map(a => (a === cin(w.cinema).star ? '⭐ ' : '') + screenName(a)).join(' + ');
 const mark = (c, s) => c.star && s.audi === c.star ? '⭐' : '▫️';
@@ -315,12 +388,20 @@ export async function processPage(c, date, shows, only) {
     }
     if (live.size) delete w.other[date];
 
+    // Justickets can say which seats: the free ones in each class that just gained seats, when they are few enough to read
+    if (isJT(c)) for (const f of freed.slice(0, 4)) {
+      try {
+        const free = await jtSeats(f.s.sid);
+        const lines = f.changes.flatMap(ch => { const l = free[ch.label]; return l?.length && l.length <= 16 ? [`${esc(nice(ch.label))}: ${l.join(', ')}`] : []; });
+        if (lines.length) f.s = { ...f.s, seats: `\n     Free now: ${lines.join(' · ')}` };
+      } catch (e) { io.log('seats', e.message); }
+    }
     const parts = [];
     if (added.length) parts.push(`🎟 <b>Booking opened</b>\n${byDate(added, s => showBlock(c, s))}`);
-    if (freed.length) parts.push(`🪑 <b>Seats freed</b>\n${byDate(freed.map(f => ({ ...f.s, changes: f.changes })), s => showBlock(c, s, s.changes))}`);
+    if (freed.length) parts.push(`🪑 <b>Seats freed</b>\n${byDate(freed.map(f => ({ ...f.s, changes: f.changes })), s => showBlock(c, s, s.changes) + (s.seats ?? ''))}`);
     if (removed.length) parts.push(`❌ <b>Show removed</b>\n${byDate(removed, s => showBlock(c, s))}`);
     if (elsewhere) parts.push(elsewhere);
-    if (parts.length) await send(`🎬 <b>${title(w)}</b>\n${esc(c.name)}\n\n${parts.join('\n\n')}\n\n<a href="${cinemaLink(c, date)}">Open ${fmtDate(date)} on District</a>`, { buttons: [[['⏹ Stop this watch', `x:${w.id}`]]] });
+    if (parts.length) await send(`🎬 <b>${title(w)}</b>\n${esc(c.name)}\n\n${parts.join('\n\n')}\n\n<a href="${cinemaLink(c, date)}">Open ${isJT(c) ? esc(c.name) : fmtDate(date)} on ${srcName(c)}</a>`, { buttons: [[['⏹ Stop this watch', `x:${w.id}`]]] });
   }
 }
 
@@ -364,7 +445,7 @@ function boardText(w) {
     body += block; left -= days[d].length;
   }
   const legend = oneScreen ? screenName(shows[0].audi) : [...new Map(shows.map(s => [s.audi, s.label])).entries()].map(([a, l]) => `${a === c.star ? '⭐ ' : ''}${screenShort(a)} = ${screenName(a)}${l && nice(l) !== nice(a) ? ' ' + l : ''}`).join(' · ');
-  return `${head}${body}\n\n${esc(legend)}\nSeats left / total, from District · ${clock()}`;
+  return `${head}${body}\n\n${esc(legend)}\nSeats left / total, from ${srcName(c)} · ${clock()}`;
 }
 function boardButtons(w) {
   const tick = (on, t) => (on ? '✓ ' : '') + t;
@@ -389,43 +470,43 @@ async function flushBoards() {
 // ---------- his messages ----------
 function menu(items) { const id = String(++state.n); state.menus[id] = items; for (const k of Object.keys(state.menus).slice(0, -6)) delete state.menus[k]; return id; }
 
-async function startWatch({ name, key, exact, lang, date, cins }) {
+async function startWatch({ name: anyName, key: anyKey, keys, exact, lang, date, cins }) {
   try { await sweepAll(cins); } catch (e) { io.log('start', e.message); }
   for (const id of cins) {
     const c = cin(id), open = state.dates[c.id] ?? [];
+    const key = keys?.[id] ?? anyKey, name = cachedShows(id).find(s => s.key === key)?.name ?? anyName;
     const dup = state.watches.find(w => w.cinema === c.id && w.key === key && (w.lang || '') === (lang || '') && (w.date || '') === (date || '') && !w.only);
     if (dup) { await send(`Already watching <b>${title(dup)}</b> at ${esc(c.name)}.`, { quiet: true }); await showBoard(dup, true); continue; }
-    const w = { id: 'w' + (++state.n), cinema: c.id, name, key, exact, lang: lang || '', date: date || '', screens: c.prefer ? [...c.prefer] : null, every: false, shows: {}, other: {}, read: {}, since: io.now(),
+    const w = { id: 'w' + (++state.n), cinema: c.id, src: c.source ?? 'district', name, key, exact, lang: lang || '', date: date || '', screens: c.prefer ? [...c.prefer] : null, every: false, shows: {}, other: {}, read: {}, since: io.now(),
       quiet: Object.fromEntries(open.map(d => [d, true])), blind: !open.length };
     state.watches.push(w);
     for (const [d, p] of Object.entries(pages[c.id] ?? {})) await processPage(c, d, p.shows, w);   // what is open now is the starting point, not news
     await showBoard(w, true);
   }
 }
-async function rebase(w) {   // his screens, day or show changed: start again from what is open now
+async function rebase(w) {   // his screens, day or show changed (or its cinema moved to another site): start again from what is open now
   const c = cin(w.cinema);
+  // emptied first, and quiet for its first ten minutes: the read below must not announce what is already open as news
+  w.shows = {}; w.other = {}; w.read = {}; w.quiet = {}; w.lastAt = 0; w.since = io.now(); w.blind = true;
   try { await sweep(c); } catch (e) { io.log('rebase', e.message); }
-  const open = state.dates[c.id] ?? [];
-  w.shows = {}; w.other = {}; w.read = {}; w.lastAt = 0; w.since = io.now(); w.blind = !open.length;
-  w.quiet = Object.fromEntries(open.map(d => [d, true]));
   for (const [d, p] of Object.entries(pages[c.id] ?? {})) await processPage(c, d, p.shows, w);
   await showBoard(w);
 }
 
-const names = ids => ids.map(id => cin(id).name).join(' and ');
+const names = ids => { const n = ids.map(id => cin(id).name); return n.length <= 2 ? n.join(' and ') : `${n.slice(0, -1).join(', ')} and ${n.at(-1)}`; };
 
 // A movie that is at more than one of his cinemas: where?
 async function chooseWhere(m) {
   if (m.at.length <= 1) return pickMovie(m, m.at);
-  const id = menu(m.at.map(c => ({ t: 'where', name: m.name, key: m.key, cins: [c] })).concat({ t: 'where', name: m.name, key: m.key, cins: m.at }));
+  const id = menu(m.at.map(c => ({ t: 'where', name: m.name, key: m.key, keys: m.keys, cins: [c] })).concat({ t: 'where', name: m.name, key: m.key, keys: m.keys, cins: m.at }));
   await send(`<b>${esc(m.name)}</b> is at ${esc(names(m.at))}. Where?`,
     { quiet: true, buttons: [...m.at.map((c, i) => [[cin(c).name, `p:${id}:${i}`]]), [[m.at.length === 2 ? 'Both' : `All ${m.at.length}`, `p:${id}:${m.at.length}`]]] });
 }
 // More than one language there: which?
 async function pickMovie(m, cins) {
-  const langs = [...new Set(cins.flatMap(id => cachedShows(id)).filter(s => s.key === m.key && s.lang).map(s => s.lang))].sort();
+  const langs = [...new Set(cins.flatMap(id => cachedShows(id).filter(s => s.key === keyAt(m, id) && s.lang)).map(s => s.lang))].sort();
   if (langs.length <= 1) return askDay(m, '', cins);
-  const id = menu(langs.map(l => ({ t: 'lang', name: m.name, key: m.key, lang: l, cins })).concat({ t: 'lang', name: m.name, key: m.key, lang: '', cins }));
+  const id = menu(langs.map(l => ({ t: 'lang', name: m.name, key: m.key, keys: m.keys, lang: l, cins })).concat({ t: 'lang', name: m.name, key: m.key, keys: m.keys, lang: '', cins }));
   await send(`<b>${esc(m.name)}</b> is at ${esc(names(cins))} in ${langs.map(esc).join(' and ')}. Which one?`,
     { quiet: true, buttons: [...langs.map((l, i) => [[l, `p:${id}:${i}`]]), [['All languages', `p:${id}:${langs.length}`]]] });
 }
@@ -437,16 +518,16 @@ const dayLabel = (cins, d, shows) => {
   const n = shows.filter(s => c.prefer.includes(s.audi)).length;
   return `${fmtDate(d)} · ${n ? `${n} show${n > 1 ? 's' : ''} on ${c.prefer.map(a => a.replace(/^SCREEN /, '')).join('/')}` : 'other screens only'}`;
 };
-function movieDays(cins, key, lang) {
+function movieDays(cins, m, lang) {
   const days = {};
-  for (const id of cins) for (const s of cachedShows(id)) if (s.key === key && (!lang || s.lang === lang)) (days[s.date] ??= []).push(s);
+  for (const id of cins) for (const s of cachedShows(id)) if (s.key === keyAt(m, id) && (!lang || s.lang === lang)) (days[s.date] ??= []).push(s);
   return days;
 }
 async function askDay(m, lang, cins) {
   try { await sweepAll(cins); } catch (e) { io.log('day', e.message); }
-  const days = movieDays(cins, m.key, lang), dates = Object.keys(days).sort();
-  if (!dates.length) return startWatch({ name: m.name, key: m.key, exact: true, lang, cins });
-  const id = menu(dates.map(d => ({ t: 'go', name: m.name, key: m.key, lang, date: d, cins })).concat({ t: 'go', name: m.name, key: m.key, lang, date: '', cins }));
+  const days = movieDays(cins, m, lang), dates = Object.keys(days).sort();
+  if (!dates.length) return startWatch({ name: m.name, key: m.key, keys: m.keys, exact: true, lang, cins });
+  const id = menu(dates.map(d => ({ t: 'go', name: m.name, key: m.key, keys: m.keys, lang, date: d, cins })).concat({ t: 'go', name: m.name, key: m.key, keys: m.keys, lang, date: '', cins }));
   await send(`<b>${esc(m.name)}</b>${lang ? ' · ' + esc(lang) : ''} at ${esc(names(cins))}. Which day?`,
     { quiet: true, buttons: [...dates.map((d, i) => [[dayLabel(cins, d, days[d]), `p:${id}:${i}`]]), [['Every day, and new dates as they open', `p:${id}:${dates.length}`]]] });
 }
@@ -460,7 +541,7 @@ async function askScope(w, kind) {
     return send(`<b>${title(w)}</b> at ${esc(c.name)}: which show?`, { quiet: true, buttons: shows.map(([, s], i) => [[`${c.star && s.audi === c.star ? '⭐ ' : ''}${fmtDate(s.date)} · ${fmtTime(s.time)}${c.prefer ? ' · ' + screenShort(s.audi) : ''}`, `p:${id}:${i}`]]) });
   }
   try { await sweep(c); } catch (e) { io.log('scope', e.message); }
-  const days = movieDays([c.id], w.key, w.lang), dates = Object.keys(days).sort();
+  const days = movieDays([c.id], w, w.lang), dates = Object.keys(days).sort();
   const id = menu(dates.map(d => ({ t: 'day', wid: w.id, date: d })).concat({ t: 'day', wid: w.id, date: '' }));
   await send(`<b>${title(w)}</b> at ${esc(c.name)}: which day?`, { quiet: true, buttons: [...dates.map((d, i) => [[dayLabel([c.id], d, days[d]), `p:${id}:${i}`]]), [['Every day, and new dates as they open', `p:${id}:${dates.length}`]]] });
 }
@@ -476,13 +557,17 @@ async function search(text) {
   const q = slug(text);
   if (!q) return;
   if (!active().length) return send('No cinema is switched on. /cinemas', { quiet: true });
-  try { await sweepAll(); } catch (e) { return send(`⚠️ Couldn't read District just now (${esc(e.message)}). Send the name again in a minute.`, { quiet: true }); }
+  try { await sweepAll(); } catch (e) { return send(`⚠️ Couldn't read the ticket sites just now (${esc(e.message)}). Send the name again in a minute.`, { quiet: true }); }
   const here = [...allMovies().values()].filter(m => m.key === q || wordsMatch(q, m.key));
-  const exact = here.find(m => m.key === q);
-  if (exact || here.length === 1) return chooseWhere(exact ?? here[0]);
+  if (here.length === 1) return chooseWhere(here[0]);
   if (here.length > 1) {
-    const id = menu(here.map(m => ({ t: 'movie', name: m.name, key: m.key })));
-    return send(`More than one movie matches “${esc(text)}”. Which one?`, { quiet: true, buttons: here.map((m, i) => [[`${m.name} · ${names(m.at)}`.slice(0, 60), `p:${id}:${i}`]]) });
+    // District and Justickets spell titles their own way ("Dada", "NBK Dada"): the last button says they are one movie
+    const keys = {}, at = [];
+    for (const m of here) for (const c of m.at) if (!(c in keys)) { keys[c] = m.key; at.push(c); }
+    const one = { t: 'same', name: [...here].sort((a, b) => a.name.length - b.name.length)[0].name, key: here[0].key, keys, at };
+    const id = menu(here.map(m => ({ t: 'movie', name: m.name, key: m.key })).concat(one));
+    return send(`“${esc(text)}” matches more than one title. Which one?`, { quiet: true,
+      buttons: [...here.map((m, i) => [[`${m.name} · ${names(m.at)}`.slice(0, 60), `p:${id}:${i}`]]), [['They are the same movie: all of these', `p:${id}:${here.length}`]]] });
   }
   // at none of his cinemas: find the exact title on District so the watch waits for the right movie
   const where = names(active().map(c => c.id));
@@ -498,7 +583,7 @@ async function search(text) {
 
 async function listMovies() {
   if (!active().length) return send('No cinema is switched on. /cinemas', { quiet: true });
-  try { await sweepAll(); } catch (e) { return send(`⚠️ Couldn't read District just now (${esc(e.message)}).`, { quiet: true }); }
+  try { await sweepAll(); } catch (e) { return send(`⚠️ Couldn't read the ticket sites just now (${esc(e.message)}).`, { quiet: true }); }
   const all = [...allMovies().values()].sort((a, b) => a.name.localeCompare(b.name));
   const where = names(active().map(c => c.id));
   if (!all.length) return send(`No shows are listed at ${esc(where)} right now.`, { quiet: true });
@@ -512,8 +597,8 @@ async function listMovies() {
 
 // The cinemas District has, and which ones a movie name is looked for in.
 async function listCinemas() {
-  await send(`🏛 <b>Cinemas</b> (District)\n✓ = searched when you send a movie name. Tap to switch one on or off.`,
-    { quiet: true, buttons: config.cinemas.map(c => [[`${isOn(c) ? '✓ ' : ''}${c.name}`, `c:${c.id}`]]) });
+  await send(`🏛 <b>Cinemas</b>\n✓ = searched when you send a movie name. Tap to switch one on or off.`,
+    { quiet: true, buttons: config.cinemas.map(c => [[`${isOn(c) ? '✓ ' : ''}${c.name}${isJT(c) ? ' · Justickets' : ''}`, `c:${c.id}`]]) });
 }
 
 async function stopWatch(w) {
@@ -555,10 +640,11 @@ async function onTap(data) {
     const it = state.menus[a]?.[Number(b)];
     if (!it) return send('That list is old. Send the movie name again.', { quiet: true });
     if (it.t === 'movie') { const m = allMovies().get(it.key); return m ? chooseWhere(m) : search(it.name); }
-    if (it.t === 'where') return pickMovie({ name: it.name, key: it.key }, it.cins);
-    if (it.t === 'lang') return askDay({ name: it.name, key: it.key }, it.lang, it.cins);
+    if (it.t === 'same') return chooseWhere({ name: it.name, key: it.key, keys: it.keys, at: it.at });
+    if (it.t === 'where') return pickMovie({ name: it.name, key: it.key, keys: it.keys }, it.cins);
+    if (it.t === 'lang') return askDay({ name: it.name, key: it.key, keys: it.keys }, it.lang, it.cins);
     if (it.t === 'wait') return chooseWait(it);
-    if (it.t === 'go') return startWatch({ name: it.name, key: it.key, exact: it.exact ?? true, lang: it.lang || '', date: it.date || '', cins: it.cins });
+    if (it.t === 'go') return startWatch({ name: it.name, key: it.key, keys: it.keys, exact: it.exact ?? true, lang: it.lang || '', date: it.date || '', cins: it.cins });
     const sw = state.watches.find(x => x.id === it.wid);
     if (!sw) return send('That watch has already ended.', { quiet: true });
     if (it.t === 'show') { sw.only = it.sid; sw.onlyAt = it.at; sw.onlyTime = it.time; sw.date = it.date; return rebase(sw); }
@@ -606,6 +692,11 @@ function dueDate() {
   for (const c of config.cinemas) {
     const mine = state.watches.filter(w => w.cinema === c.id);
     if (!mine.length) continue;
+    if (isJT(c)) {
+      const over = now - (lastRead[`${c.id}|*`] ?? 0) - (mine.some(w => Object.keys(w.shows).length) ? config.hotEvery : config.coldEvery) * 1000;
+      if (over >= 0 && over > most) { most = over; best = { c, date: '*' }; }
+      continue;
+    }
     let dates = (state.dates[c.id] ?? []).filter(d => d >= today);
     if (!dates.includes(today)) dates.unshift(today);
     // an every-day watch also looks one day past the last open date, for a date District has not listed yet
@@ -631,18 +722,19 @@ function pulledNewCode() {
 let nextDistrict = 0, fails = 0, warned = 0;
 export async function tick() {
   await expire();
+  for (const w of state.watches) if (w.resync) { delete w.resync; try { await rebase(w); } catch (e) { io.log('resync', e.message); } }
   if (state.watches.length && io.now() >= nextDistrict) {
     const d = dueDate();
     if (d) {
       try {
         await readDate(d.c, d.date);
-        if (warned) { warned = 0; await send('✅ District is readable again.', { quiet: true }); }
+        if (warned) { warned = 0; await send('✅ The ticket sites are readable again.', { quiet: true }); }
         fails = 0; nextDistrict = io.now() + config.gap * 1000;
       } catch (e) {
         console.error(new Date().toISOString(), 'district:', e.message);
         fails++; lastRead[`${d.c.id}|${d.date}`] = io.now();
         nextDistrict = io.now() + Math.min(300, 15 * 2 ** Math.min(fails, 5)) * 1000;   // refused or down: slow down, don't hammer
-        if (fails >= 4 && io.now() - warned > 3600e3) { warned = io.now(); await send(`⚠️ Can't read District (${esc(e.message)}). Still trying; alerts are paused until it answers.`); }
+        if (fails >= 4 && io.now() - warned > 3600e3) { warned = io.now(); await send(`⚠️ Can't read ${srcName(d.c)} for ${esc(d.c.name)} (${esc(e.message)}). Still trying; its alerts are paused until it answers.`); }
       }
     }
   }
@@ -651,9 +743,9 @@ export async function tick() {
 
 async function loop() {
   io.log(new Date().toISOString(), `watcher running, ${state.watches.length} watch(es)`);
-  if (state.hello !== 'v4') {
+  if (state.hello !== 'v5') {
     await send(`✅ <b>The watcher now covers ${esc(names(active().map(c => c.id)))}.</b>\nSend a movie name, or /movies to pick from what's booking now. More theatres: /cinemas`);
-    state.hello = 'v4'; save();
+    state.hello = 'v5'; save();
   }
   let lastPull = io.now();
   const started = io.now();
@@ -692,6 +784,6 @@ async function main() {
 }
 
 // test hooks: what a message or a tap from him does
-export const _test = { onText, onTap, boardText, dueDate, pages, allMovies, flushBoards, readDate, sweepAll };
+export const _test = { onText, onTap, boardText, dueDate, pages, allMovies, flushBoards, readDate, sweepAll, jtCache };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main().catch(e => { console.error(e); process.exitCode = 1; });
